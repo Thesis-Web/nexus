@@ -5,11 +5,22 @@
 
 import { getToken } from './api.js';
 
+/** One field-level reason for a refused write: where, and why. */
+export interface WriterIssue {
+  path: string;
+  message: string;
+}
+
 /** Standard API response envelope. */
-interface WriterResponse<T> {
+export interface WriterResponse<T> {
   ok: boolean;
   data?: T;
   error?: string;
+  /**
+   * Present on a 400 "Validation failed": every reason the server refused
+   * the write. Panels print these; `error` alone says only that it failed.
+   */
+  details?: readonly WriterIssue[];
 }
 
 async function writerFetch<T>(
@@ -158,6 +169,52 @@ export async function removeConnector(
     `/workspace/admin/setup/connectors/${encodeURIComponent(connectorId)}`,
     elevatedSessionId,
     'DELETE'
+  );
+}
+
+// Connector diagnostics (AMEND-nexus-admin-connector-wiring §5, Law 4).
+// Both run against the SAVED manifest entry, so a connector can be checked
+// before the restart that loads it. Neither enters the gate chain.
+
+export interface ConnectorProbeView {
+  probedAt: string;
+  connectorId: string;
+  connectorType: string;
+  healthy: boolean;
+  detail: Record<string, unknown>;
+}
+
+export interface ConnectorTestView {
+  probedAt: string;
+  connectorId: string;
+  connectorType: string;
+  ok: boolean;
+  runId: string;
+  detail: Record<string, unknown>;
+  error?: string;
+}
+
+/** Reachability check. `ok` is true when the check ran; read `data.healthy`. */
+export async function probeConnector(
+  elevatedSessionId: string,
+  connectorId: string
+): Promise<WriterResponse<ConnectorProbeView>> {
+  return writerFetch(
+    `/workspace/admin/setup/connectors/${encodeURIComponent(connectorId)}/probe`,
+    elevatedSessionId,
+    'POST'
+  );
+}
+
+/** End-to-end check. A failing test still carries `data` with the reason. */
+export async function testConnector(
+  elevatedSessionId: string,
+  connectorId: string
+): Promise<WriterResponse<ConnectorTestView>> {
+  return writerFetch(
+    `/workspace/admin/setup/connectors/${encodeURIComponent(connectorId)}/test-connection`,
+    elevatedSessionId,
+    'POST'
   );
 }
 

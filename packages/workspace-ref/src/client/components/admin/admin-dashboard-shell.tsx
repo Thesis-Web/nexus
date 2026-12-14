@@ -105,7 +105,12 @@ function renderSurface(
       );
     case 'connectors_targets':
       return (
-        <ConnectorSetupPanel {...(data ? { data } : {})} elevatedSessionId={elevatedSessionId} />
+        <ConnectorSetupPanel
+          {...(data ? { data } : {})}
+          elevatedSessionId={elevatedSessionId}
+          {...(catalog ? { catalog } : {})}
+          onCatalogReload={onCatalogReload}
+        />
       );
     case 'models_nvg':
       return (

@@ -32,6 +32,11 @@ interface Props<T extends Record<string, unknown>> {
   onSelect?: ((id: string) => void) | undefined;
   /** Override per-row state derivation. Default: row.enabled === true → 'configured', false → 'disabled'. */
   rowState?: ((row: T) => DashboardReadinessState) | undefined;
+  /**
+   * Words for the state badge when the readiness-state name is not what an
+   * operator should read (e.g. 'needs setup'). Default: the state name.
+   */
+  rowStateLabel?: ((row: T) => string) | undefined;
 }
 
 function defaultRowState<T extends Record<string, unknown>>(row: T): DashboardReadinessState {
@@ -57,6 +62,7 @@ export function AdminManifestTable<T extends Record<string, unknown>>({
   selectedId,
   onSelect,
   rowState,
+  rowStateLabel,
 }: Props<T>) {
   if (rows.length === 0) {
     return (
@@ -97,7 +103,10 @@ export function AdminManifestTable<T extends Record<string, unknown>>({
                 return <td key={c.key}>{text}</td>;
               })}
               <td>
-                <AdminStatusBadge state={state} />
+                <AdminStatusBadge
+                  state={state}
+                  {...(rowStateLabel !== undefined ? { label: rowStateLabel(row) } : {})}
+                />
               </td>
             </tr>
           );

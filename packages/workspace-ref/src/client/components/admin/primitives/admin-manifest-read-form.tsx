@@ -39,8 +39,25 @@ const REDACT_KEYS = new Set([
   'private_key',
 ]);
 
+/**
+ * Names that mark a secret-bearing field when a key ENDS with them
+ * (`passwordSecretRef`, `smtpPassword`, `clientApiKey`). `token` and
+ * `bearer` are deliberately exact-match only: ordinary fields such as
+ * `maxTokens` contain them.
+ */
+const REDACT_SUFFIXES: readonly string[] = [
+  'secretref',
+  'apikey',
+  'api_key',
+  'password',
+  'passphrase',
+  'privatekey',
+  'private_key',
+];
+
 function shouldRedact(key: string): boolean {
-  return REDACT_KEYS.has(key.toLowerCase());
+  const lower = key.toLowerCase();
+  return REDACT_KEYS.has(lower) || REDACT_SUFFIXES.some(suffix => lower.endsWith(suffix));
 }
 
 function renderValue(value: unknown): string {
