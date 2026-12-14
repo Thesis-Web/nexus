@@ -106,6 +106,7 @@ export type {
   ConnectorProbeResult,
   ConnectorTestResult,
 } from './routes/admin-writer.js';
+export type { ConnectorTypeDescriptor } from './routes/admin-setup.js';
 import type { SecretWriter } from './routes/admin-writer.js';
 
 // ── F4.13 SignedAdminMutation port re-exports ─────────────────────────────
@@ -240,12 +241,18 @@ export interface ApiDependencies {
   // ── §11.1 PipelineInterface — NXS pipeline (available for future routes) ─
   pipelineInterface?: PipelineInterface;
   /**
-   * CLAUDE-CODE-ADMIN-PANELS-PHASE-D §1a — runtime-reported
-   * capabilities per connector systemType (matches manifest
-   * connectorType). Built once at bootstrap and threaded through
-   * admin-setup so the connector panel can display capabilities.
+   * Capabilities each built connector instance reports, keyed by
+   * connectorId (AMEND-nexus-admin-connector-wiring Law 5). Built once at
+   * bootstrap and threaded through admin-setup so the connector panel can
+   * display them.
    */
   connectorCapabilities?: ReadonlyMap<string, readonly string[]>;
+  /** Setup status per connector the composition root tried to build (Law 3). */
+  connectorSetupStatuses?: readonly import('@nexus/contracts').ConnectorSetupStatus[];
+  /** Registered connector types with their configuration fields (Law 1). */
+  connectorTypes?: readonly import('./routes/admin-setup.js').ConnectorTypeDescriptor[];
+  /** Whole-entry validation before the admin writer signs a connector entry (Law 2). */
+  connectorEntryValidator?: import('@nexus/contracts').ConnectorEntryValidator;
   /**
    * CLAUDE-CODE-ADMIN-PANELS-PHASE-D §3c — read-only summary of the
    * loaded NXS default policy. Null when bootstrap couldn't load the

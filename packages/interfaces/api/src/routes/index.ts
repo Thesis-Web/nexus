@@ -124,6 +124,10 @@ export function registerAllRoutes(
     ...(deps.connectorCapabilities !== undefined
       ? { connectorCapabilities: deps.connectorCapabilities }
       : {}),
+    ...(deps.connectorSetupStatuses !== undefined
+      ? { connectorSetupStatuses: deps.connectorSetupStatuses }
+      : {}),
+    ...(deps.connectorTypes !== undefined ? { connectorTypes: deps.connectorTypes } : {}),
     ...(deps.channelRecords !== undefined ? { channelRecords: deps.channelRecords } : {}),
     ...(deps.endpoints !== undefined ? { endpoints: deps.endpoints } : {}),
     ...(deps.loadNvgRoutingPolicy !== undefined
@@ -194,6 +198,9 @@ export function registerAllRoutes(
       ? { infraRunIdNamespace: deps.infraRunIdNamespace }
       : {}),
     // Connector probe registry — admin diagnostic surface.
+    ...(deps.connectorEntryValidator !== undefined
+      ? { connectorEntryValidator: deps.connectorEntryValidator }
+      : {}),
     ...(deps.connectorProbeHandlers !== undefined
       ? { connectorProbeHandlers: deps.connectorProbeHandlers }
       : {}),

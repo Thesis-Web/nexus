@@ -60,6 +60,8 @@ import type {
   DashboardModeSummary,
   DashboardSecretField,
   DashboardEvidenceEntry,
+  ConnectorConfigurationField,
+  ConnectorSetupStatus,
 } from '@nexus/contracts';
 import {
   ALL_SURFACE_CATEGORIES,
@@ -86,6 +88,12 @@ export interface NxsPolicySummary {
   readonly outcomeCounts: Readonly<Record<string, number>>;
 }
 
+/** A registered connector type and the configuration fields it accepts. */
+export interface ConnectorTypeDescriptor {
+  readonly connectorType: string;
+  readonly fields: readonly ConnectorConfigurationField[];
+}
+
 /**
  * Per-surface dependency surface. All optional — the route handler reports
  * missing deps as `blocked`/`partial` rather than 501. Operators get a
@@ -102,14 +110,27 @@ export interface AdminSetupRouteDeps {
   // ── Connectors surface ──
   readonly connectorRecords?: readonly ConnectorManifestRecord[];
   /**
-   * CLAUDE-CODE-ADMIN-PANELS-PHASE-D §1a — capabilities reported by
-   * each connector implementation, keyed by `systemType` (which
-   * matches `ConnectorManifestRecord.connectorType`). Built once at
-   * bootstrap from the SimpleConnectorRegistry; the surface composer
-   * looks each connector entry up by type so the dashboard can show
-   * what the connector advertises (vs. the manifest's wire-shape).
+   * Capabilities each **built** connector instance reports, keyed by
+   * `connectorId` (AMEND-nexus-admin-connector-wiring Law 5). A connector
+   * that needs setup is not built and has no entry here.
+   *
+   * History: this map used to be keyed by the instance's systemType while
+   * the composer read it by connectorType; the two only coincide for the
+   * stub, so every other connector showed "No capabilities reported".
    */
   readonly connectorCapabilities?: ReadonlyMap<string, readonly string[]>;
+  /**
+   * Setup status per connector the composition root tried to build
+   * (Law 3). A record with no status here is a connector type the
+   * composition root builds unconditionally (stub) and is shown as ready.
+   */
+  readonly connectorSetupStatuses?: readonly ConnectorSetupStatus[];
+  /**
+   * Every registered connector type with the configuration fields its
+   * factory publishes (Law 1). The dashboard generates its add / edit form
+   * from this list; a type that publishes no contract has `fields: []`.
+   */
+  readonly connectorTypes?: readonly ConnectorTypeDescriptor[];
 
   // ── Channels surface ──
   readonly channelRecords?: readonly ChannelManifestRecord[];
@@ -299,8 +320,26 @@ function composeIdentitySurface(deps: AdminSetupRouteDeps): DashboardSurfaceStat
   };
 }
 
+/**
+ * AMEND-nexus-admin-connector-wiring-v0-1-0 §5. Everything the dashboard
+ * shows about a connector comes from this projection: its data class and
+ * configuration, its setup status, the capabilities its built instance
+ * reports, and — per connector type — the fields its factory accepts.
+ *
+ * No secret value can appear here: a manifest entry carries secret
+ * references only, and `secretFields` reports presence, derived from the
+ * setup status the composition root recorded (Law 6 / OR-DASH-009).
+ */
 function composeConnectorsSurface(deps: AdminSetupRouteDeps): DashboardSurfaceStatus {
   const records = deps.connectorRecords ?? [];
+  const connectorTypes = deps.connectorTypes ?? [];
+  const statusById = new Map<string, ConnectorSetupStatus>(
+    (deps.connectorSetupStatuses ?? []).map(status => [status.connectorId, status])
+  );
+  const fieldsByType = new Map<string, readonly ConnectorConfigurationField[]>(
+    connectorTypes.map(t => [t.connectorType, t.fields])
+  );
+
   const blockers: string[] = [];
   const evidence: DashboardEvidenceEntry[] = [
     fileEvidence('Manifest file', 'config/connectors/connectors.v1.yaml'),
@@ -314,10 +353,51 @@ function composeConnectorsSurface(deps: AdminSetupRouteDeps): DashboardSurfaceSt
       status: 'configured',
     });
   }
-  // Vault connector is deferred per OR-DASH; if a `vault` connector ever
-  // appears in records here, it's enabled — but since the loader filters
-  // disabled rows out, vault never appears unless operator enabled it.
-  const state: DashboardReadinessState = records.length === 0 ? 'missing' : 'configured';
+
+  const secretFields: DashboardSecretField[] = [];
+  const entries = records.map(r => {
+    const status = statusById.get(r.connectorId);
+    const setup =
+      status === undefined || status.state === 'ready'
+        ? { state: 'ready' as const, reasonCode: null, reason: null }
+        : {
+            state: status.state,
+            reasonCode: status.reasonCode,
+            reason: status.reason,
+            ...(status.issues !== undefined ? { issues: status.issues } : {}),
+          };
+    if (setup.state === 'needs_setup') {
+      blockers.push(`Connector '${r.connectorId}' needs setup: ${setup.reason}`);
+    }
+    for (const field of fieldsByType.get(r.connectorType) ?? []) {
+      if (field.kind !== 'secret_ref') continue;
+      secretFields.push({
+        fieldPath: `${r.connectorId}.configuration.${field.key}`,
+        status:
+          setup.state === 'ready'
+            ? 'present'
+            : setup.reasonCode === 'secret_unresolved'
+              ? 'missing'
+              : 'unknown',
+      });
+    }
+    return {
+      connectorId: r.connectorId,
+      connectorType: r.connectorType,
+      allowedSystems: r.allowedSystems,
+      dataClass: r.dataClass,
+      configuration: r.configuration,
+      enabled: true, // HOLE-C01 partial visibility — the loader filters disabled rows out
+      capabilities: deps.connectorCapabilities?.get(r.connectorId) ?? [],
+      setup,
+    };
+  });
+
+  // Vault connector is deferred per OR-DASH; since the loader filters
+  // disabled rows out, vault never appears unless an operator enabled it.
+  const anyNeedsSetup = entries.some(e => e.setup.state === 'needs_setup');
+  const state: DashboardReadinessState =
+    records.length === 0 ? 'missing' : anyNeedsSetup ? 'partial' : 'configured';
   return {
     surfaceId: 'connectors_targets',
     title: 'Connectors & Target Systems',
@@ -327,23 +407,11 @@ function composeConnectorsSurface(deps: AdminSetupRouteDeps): DashboardSurfaceSt
       'config/connectors/connectors.v1.yaml',
       'packages/core/src/manifest/connectors/connector-manifest-loader.ts',
     ],
-    currentConfiguredValue: {
-      entries: records.map(r => ({
-        connectorId: r.connectorId,
-        connectorType: r.connectorType,
-        allowedSystems: r.allowedSystems,
-        enabled: true, // HOLE-C01 partial visibility — loader-filtered
-        // CLAUDE-CODE-ADMIN-PANELS-PHASE-D §1a — capabilities the
-        // connector implementation advertises at runtime. Empty array
-        // when the type isn't registered (e.g. Vault connector
-        // declared in the manifest but not enabled).
-        capabilities: deps.connectorCapabilities?.get(r.connectorType) ?? [],
-      })),
-    },
-    secretFields: [],
+    currentConfiguredValue: { entries, connectorTypes },
+    secretFields,
     blockers,
     evidence,
-    allowedActions: ['view'],
+    allowedActions: ['view', 'test', 'mutate_available'],
   };
 }
 

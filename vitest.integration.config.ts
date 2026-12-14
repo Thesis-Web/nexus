@@ -1,6 +1,8 @@
 import { defineConfig } from 'vitest/config';
+import { NEXUS_ALIASES } from './vitest.aliases.js';
 
 export default defineConfig({
+  resolve: { alias: NEXUS_ALIASES },
   test: {
     include: [
       'packages/core/src/**/*.integration.test.ts',

@@ -2433,5 +2433,10 @@ export type {
   ConnectorConfigurationFieldKind,
   ConnectorConfigurationIssue,
   ConnectorConfigurationParseResult,
+  ConnectorEntryValidation,
+  ConnectorEntryValidator,
+  ConnectorSetupReasonCode,
+  ConnectorSetupState,
+  ConnectorSetupStatus,
 } from './connector-factory.js';
 export type { ApprovalChannelFactory } from './approval-channel-factory.js';

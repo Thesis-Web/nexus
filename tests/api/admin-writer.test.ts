@@ -48,6 +48,26 @@ import type {
   Uuid,
   NonEmpty,
 } from '@nexus/contracts';
+import { PostgresConnectorFactory } from '@nexus/connector-postgres';
+import { MailpitConnectorFactory } from '@nexus/connector-mailpit';
+import { ConnectorFactoryRegistry } from '../../packages/core/src/manifest/connectors/connector-factory-registry.js';
+import { validateConnectorManifestEntry } from '../../packages/core/src/manifest/connectors/connector-entry-validation.js';
+import { ConnectorManifestEntrySchema } from '../../packages/core/src/manifest/connectors/connector-manifest-schema.js';
+
+/**
+ * The same three connector types scripts/nexus-bootstrap.ts registers
+ * (stub publishes no configuration contract), behind the production
+ * entry validator — AMEND-nexus-admin-connector-wiring Law 2.
+ */
+function productionConnectorEntryValidator(): (
+  candidate: unknown
+) => ReturnType<typeof validateConnectorManifestEntry> {
+  const registry = new ConnectorFactoryRegistry();
+  registry.register({ connectorType: 'stub' as NonEmpty, create: () => ({}) });
+  registry.register(new PostgresConnectorFactory());
+  registry.register(new MailpitConnectorFactory());
+  return candidate => validateConnectorManifestEntry(candidate, registry);
+}
 
 // ─── Fake JWT middleware (same seam as admin-setup.test.ts) ─────────────────
 
@@ -357,6 +377,7 @@ function buildApp(opts: {
   includePrincipalRegistry?: boolean;
   includeSecretWriter?: boolean;
   includeRunLedgerWriter?: boolean;
+  includeConnectorEntryValidator?: boolean;
   keyDirectory?: string;
 }): {
   app: express.Express;
@@ -385,6 +406,9 @@ function buildApp(opts: {
     ...(opts.includeSecretWriter !== false ? { secretWriter } : {}),
     ...(opts.includeRunLedgerWriter !== false ? { runLedgerWriter } : {}),
     ...(opts.keyDirectory !== undefined ? { keyDirectory: opts.keyDirectory } : {}),
+    ...(opts.includeConnectorEntryValidator !== false
+      ? { connectorEntryValidator: productionConnectorEntryValidator() }
+      : {}),
     // F4.13 wrapper deps — always wired in for these tests so the existing
     // plain-payload route assertions continue to hit the production code
     // path (the wrapper forges an envelope server-side via the signer).
@@ -741,6 +765,7 @@ describe('admin-writer routes', () => {
         connectorId: 'test-pg',
         connectorType: 'stub',
         allowedSystems: ['stub'],
+        dataClass: 'public',
       }),
     });
     expect(res.status).toBe(200);
@@ -761,6 +786,7 @@ describe('admin-writer routes', () => {
         connectorId: 'to-rm',
         connectorType: 'stub',
         allowedSystems: ['stub'],
+        dataClass: 'public',
       }),
     });
     const res = await fetch(url('/workspace/admin/setup/connectors/to-rm'), {
@@ -784,6 +810,7 @@ describe('admin-writer routes', () => {
         connectorId: 'wildcard-rejected',
         connectorType: 'stub',
         allowedSystems: ['*'],
+        dataClass: 'public',
       }),
     });
     expect(res.status).toBe(400);
@@ -1735,6 +1762,214 @@ describe('admin-writer routes', () => {
 });
 
 // ─── Missing deps — 501 ────────────────────────────────────────────────────
+
+// ─── Connectors — AMEND-nexus-admin-connector-wiring Law 2 ──────────────────
+//
+// The loader validates the whole signed connector manifest and fails closed
+// at bootstrap, so one entry written here that the loader (or the entry's
+// own factory) refuses stops the platform from starting. The writer must
+// therefore refuse it first, and say exactly why.
+
+describe('admin-writer connectors — the writer never signs what the loader refuses', () => {
+  let server: Server;
+  let port: number;
+  let manifestWriter: ReturnType<typeof createMockManifestWriter>;
+  const STORE_KEY = 'config/connectors/connectors.v1.yaml:connectors';
+  const u = (p: string): string => `http://127.0.0.1:${port}${p}`;
+
+  const POSTGRES = {
+    connectorId: 'postgres-hr',
+    connectorType: 'postgres',
+    allowedSystems: ['hr'],
+    dataClass: 'confidential',
+    configuration: {
+      systemType: 'hr',
+      host: '127.0.0.1',
+      port: 5435,
+      database: 'hr',
+      user: 'nexus_dev',
+      passwordSecretRef: 'file:POSTGRES_HR_PASSWORD',
+      allowedTables: ['employees'],
+    },
+  };
+
+  interface Refusal {
+    ok: boolean;
+    error: string;
+    details: ReadonlyArray<{ path: string; message: string }>;
+  }
+
+  async function post(body: unknown): Promise<Response> {
+    return fetch(u('/workspace/admin/setup/connectors'), {
+      method: 'POST',
+      headers: adminHeaders(),
+      body: JSON.stringify(body),
+    });
+  }
+
+  async function put(id: string, body: unknown): Promise<Response> {
+    return fetch(u(`/workspace/admin/setup/connectors/${id}`), {
+      method: 'PUT',
+      headers: adminHeaders(),
+      body: JSON.stringify(body),
+    });
+  }
+
+  const stored = (): Record<string, unknown>[] => manifestWriter._store.get(STORE_KEY) ?? [];
+
+  beforeAll(async () => {
+    const fixture = buildApp({});
+    const r = await fixture.start();
+    port = r.port;
+    server = r.server;
+    manifestWriter = fixture.manifestWriter;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+
+  beforeEach(() => {
+    manifestWriter._store.clear();
+  });
+
+  it('POST — the entry it writes is one the loader schema accepts', async () => {
+    const res = await post(POSTGRES);
+    expect(res.status).toBe(200);
+    expect(stored()).toHaveLength(1);
+    expect(ConnectorManifestEntrySchema.safeParse(stored()[0]).success).toBe(true);
+    expect(stored()[0]).toEqual({ ...POSTGRES, enabled: true });
+  });
+
+  it('POST — refuses an entry without dataClass and writes nothing', async () => {
+    const { dataClass: _omit, ...withoutDataClass } = POSTGRES;
+    const res = await post(withoutDataClass);
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as Refusal;
+    expect(body.error).toBe('Validation failed');
+    expect(body.details).toEqual([{ path: 'dataClass', message: 'Required' }]);
+    expect(stored()).toEqual([]);
+  });
+
+  it('POST — refuses an unregistered connector type, naming the registered ones', async () => {
+    const res = await post({ ...POSTGRES, connectorType: 'oracle' });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as Refusal;
+    expect(body.details).toEqual([
+      {
+        path: 'connectorType',
+        message: 'not a registered connector type (registered: stub, postgres, mailpit)',
+      },
+    ]);
+    expect(stored()).toEqual([]);
+  });
+
+  it('POST — refuses a configuration its factory would refuse, listing every issue', async () => {
+    const res = await post({
+      ...POSTGRES,
+      configuration: { ...POSTGRES.configuration, port: 0, allowedTables: ['*'], password: 'x' },
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as Refusal;
+    expect(body.error).toBe('Validation failed');
+    expect(body.details).toEqual([
+      { path: 'configuration.port', message: 'must be >= 1' },
+      { path: 'configuration.allowedTables.0', message: 'wildcard (*) not permitted' },
+      { path: 'configuration.password', message: 'unknown field' },
+    ]);
+    expect(stored()).toEqual([]);
+  });
+
+  it('POST — refuses a systemType that is not listed in allowedSystems', async () => {
+    const res = await post({ ...POSTGRES, allowedSystems: ['payroll'] });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as Refusal;
+    expect(body.details).toEqual([
+      { path: 'configuration.systemType', message: 'must be listed in allowedSystems' },
+    ]);
+  });
+
+  it('POST — a later request can take the manifest lock after a refusal', async () => {
+    expect((await post({ ...POSTGRES, connectorType: 'oracle' })).status).toBe(400);
+    expect((await post(POSTGRES)).status).toBe(200);
+  });
+
+  it('PUT — validates the merged entry, not the patch alone', async () => {
+    expect((await post(POSTGRES)).status).toBe(200);
+    // On its own this patch is well-formed; merged, the connector would
+    // register under a system its allowedSystems no longer lists.
+    const res = await put('postgres-hr', { allowedSystems: ['payroll'] });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as Refusal;
+    expect(body.details).toEqual([
+      { path: 'configuration.systemType', message: 'must be listed in allowedSystems' },
+    ]);
+    expect(stored()[0]).toEqual({ ...POSTGRES, enabled: true });
+  });
+
+  it('PUT — refuses a configuration its factory would refuse', async () => {
+    expect((await post(POSTGRES)).status).toBe(200);
+    const res = await put('postgres-hr', {
+      configuration: { ...POSTGRES.configuration, port: 70000 },
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as Refusal;
+    expect(body.details).toEqual([{ path: 'configuration.port', message: 'must be <= 65535' }]);
+  });
+
+  it('PUT — applies a valid change and the stored entry still satisfies the loader schema', async () => {
+    expect((await post(POSTGRES)).status).toBe(200);
+    const res = await put('postgres-hr', {
+      dataClass: 'financial',
+      configuration: { ...POSTGRES.configuration, port: 5440 },
+    });
+    expect(res.status).toBe(200);
+    expect(ConnectorManifestEntrySchema.safeParse(stored()[0]).success).toBe(true);
+    expect(stored()[0]).toMatchObject({ dataClass: 'financial', configuration: { port: 5440 } });
+  });
+
+  it('PUT — can disable a connector without resending its configuration', async () => {
+    expect((await post(POSTGRES)).status).toBe(200);
+    const res = await put('postgres-hr', { enabled: false });
+    expect(res.status).toBe(200);
+    expect(stored()[0]).toEqual({ ...POSTGRES, enabled: false });
+  });
+
+  it('PUT — 404 for a connector that is not in the manifest', async () => {
+    const res = await put('nope', { enabled: false });
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('admin-writer connectors without an entry validator', () => {
+  it('POST and PUT answer 501 and write nothing — an unvalidated entry is never signed', async () => {
+    const fixture = buildApp({ includeConnectorEntryValidator: false });
+    const { port, server } = await fixture.start();
+    try {
+      const body = JSON.stringify({
+        connectorId: 'c1',
+        connectorType: 'stub',
+        allowedSystems: ['stub'],
+        dataClass: 'public',
+      });
+      const post = await fetch(`http://127.0.0.1:${port}/workspace/admin/setup/connectors`, {
+        method: 'POST',
+        headers: adminHeaders(),
+        body,
+      });
+      expect(post.status).toBe(501);
+      const put = await fetch(`http://127.0.0.1:${port}/workspace/admin/setup/connectors/c1`, {
+        method: 'PUT',
+        headers: adminHeaders(),
+        body: JSON.stringify({ enabled: false }),
+      });
+      expect(put.status).toBe(501);
+      expect(fixture.manifestWriter._store.size).toBe(0);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+});
 
 describe('admin-writer without manifestWriter', () => {
   let server: Server;

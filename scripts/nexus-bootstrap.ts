@@ -259,6 +259,13 @@ export interface ExternalsRuntime {
   // filter disabled rows out (HOLE-C01).
   readonly identityRecords: readonly IdentityProviderManifestRecord[];
   readonly connectorRecords: readonly ConnectorManifestRecord[];
+  /**
+   * The connector factory registry the manifest was loaded against
+   * (§12.3.46). Lifted so the composition root can publish each type's
+   * configuration fields to the admin dashboard and validate dashboard
+   * writes against them (AMEND-nexus-admin-connector-wiring Laws 1, 2).
+   */
+  readonly connectorFactoryRegistry: ConnectorFactoryRegistry;
   readonly channelRecords: readonly ChannelManifestRecord[];
   readonly workspaceSockets: readonly WorkspaceManifestRecord[];
   readonly orchestratorSockets: readonly OrchestratorManifestRecord[];
@@ -943,6 +950,7 @@ export async function bootstrap(trailDir: string): Promise<BootstrapResult> {
     // Manifest records (Claude C — admin-setup projection inputs)
     identityRecords,
     connectorRecords,
+    connectorFactoryRegistry,
     channelRecords,
     workspaceSockets: workspaceRecords,
     orchestratorSockets: orchestratorRecords,

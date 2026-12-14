@@ -89,3 +89,56 @@ export interface ConnectorFactory {
    */
   create(configuration: Record<string, unknown>): Promise<Connector>;
 }
+
+// ── Setup state (AMEND-nexus-admin-connector-wiring §2 Law 3, §3) ───────────
+
+export type ConnectorSetupState = 'ready' | 'needs_setup';
+
+/**
+ * Why a connector is not constructed:
+ * - configuration_invalid — the entry does not satisfy its factory's contract
+ * - secret_unresolved     — a secret reference names a secret that is not set
+ * - secret_source_error   — the secret backend raised while resolving it
+ */
+export type ConnectorSetupReasonCode =
+  | 'configuration_invalid'
+  | 'secret_unresolved'
+  | 'secret_source_error';
+
+/**
+ * Law 3: a connector whose configuration is invalid or whose secret does
+ * not resolve is not constructed and not registered. The platform starts;
+ * Gate 06 denies actions aimed at its system (`connector_not_registered`).
+ */
+export type ConnectorSetupStatus =
+  | {
+      readonly connectorId: NonEmpty;
+      readonly connectorType: NonEmpty;
+      readonly state: 'ready';
+      readonly reasonCode: null;
+      readonly reason: null;
+    }
+  | {
+      readonly connectorId: NonEmpty;
+      readonly connectorType: NonEmpty;
+      readonly state: 'needs_setup';
+      readonly reasonCode: ConnectorSetupReasonCode;
+      /** Operator sentence. Never contains a secret value. */
+      readonly reason: string;
+      /** Present for configuration_invalid. */
+      readonly issues?: readonly ConnectorConfigurationIssue[];
+    };
+
+// ── Entry validation port (AMEND-nexus-admin-connector-wiring §2 Law 2) ─────
+
+export type ConnectorEntryValidation =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly issues: readonly ConnectorConfigurationIssue[] };
+
+/**
+ * Law 2: the admin writer never signs a connector manifest entry that the
+ * loader or the entry's own factory would refuse. The writer (Layer 7)
+ * may not import core, so the composition root injects this port, bound to
+ * core's validateConnectorManifestEntry and the live factory registry.
+ */
+export type ConnectorEntryValidator = (candidate: unknown) => ConnectorEntryValidation;

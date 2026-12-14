@@ -40,19 +40,20 @@ import {
   SqliteApproverRegistry,
   loadPolicyBundleSet,
   BakedDelegationMint,
+  validateConnectorManifestEntry,
 } from '@nexus/core';
 import { StubConnector } from '@nexus/connector-stub';
+import { buildPostgresConnector, type PostgresConnector } from '@nexus/connector-postgres';
+import { buildMailpitConnector, type MailpitConnector } from '@nexus/connector-mailpit';
 import {
-  buildPostgresConnector,
-  type PostgresConnectorFactoryConfig,
-  type PostgresConnector,
-} from '@nexus/connector-postgres';
-import {
-  buildMailpitConnector,
-  mailpitConfigFromManifestRecord,
-  type MailpitConnectorFactoryConfig,
-  type MailpitConnector,
-} from '@nexus/connector-mailpit';
+  buildConnectorProbeHandlers,
+  buildMailpitConnectors,
+  buildPostgresConnectors,
+  connectorCapabilitiesById,
+  describeConnectorTypes,
+  type CompositionLog,
+  type ConnectorInstances,
+} from './connector-composition.js';
 import { createCli } from '@nexus/cli';
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
@@ -216,170 +217,64 @@ async function getBootstrap(): Promise<BootstrapResult> {
     // postgres connector instances declared enabled in the manifest. The
     // postgres connector is the first ship-with-defaults target; the secret
     // source has already been wired into the bootstrap's transport context.
-    await ensurePostgresConnectors(_bootstrapResult);
-    await ensureMailpitConnectors(_bootstrapResult);
+    await ensureTargetConnectors(_bootstrapResult);
   }
   return _bootstrapResult;
 }
 
 // ---------------------------------------------------------------------------
-// Postgres connector instances — composition root.
-// One instance per enabled manifest entry of connectorType=postgres. Each
-// holds its own pg.Pool and resolves its own password via the SecretSource.
-// Built once at bootstrap; both connector-registry construction sites
-// (the sync createConnectorRegistry callback used by --help/serve-mcp/run
-// and the per-NXS-dispatch site inside dispatchToNxs) read from the cache.
+// Target-system connector instances — composition root.
+//
+// AMEND-nexus-admin-connector-wiring-v0-1-0 §4.3. One instance per enabled
+// manifest entry of connectorType postgres / mailpit, built once at
+// bootstrap by scripts/connector-composition.ts, which parses each entry
+// through its factory's configuration contract (Law 1) and resolves the
+// postgres password through the SecretSource.
+//
+// Law 3: an entry whose configuration is invalid or whose secret does not
+// resolve is NOT built and bootstrap does NOT throw. Its setup status is
+// kept for the admin dashboard, and because it is never registered,
+// Gate 06 denies any action aimed at its system. No fallback credential
+// exists anywhere.
+//
+// Both connector-registry construction sites (the sync
+// createConnectorRegistry callback used by --help/serve-mcp/run and the
+// per-NXS-dispatch site inside dispatchToNxs) read from this cache.
 // ---------------------------------------------------------------------------
-let _postgresConnectors: readonly PostgresConnector[] = [];
+const NO_INSTANCES = { connectors: [], byConnectorId: new Map(), statuses: [] };
+let _targetConnectorsBuilt = false;
+let _postgres: ConnectorInstances<PostgresConnector> = NO_INSTANCES;
+let _mailpit: ConnectorInstances<MailpitConnector> = NO_INSTANCES;
 
-/**
- * Resolve credentials and construct a PostgresConnector per enabled manifest
- * entry of connectorType=postgres. Idempotent. Fail-closed: if the manifest
- * declares the connector enabled but the password secret is missing or empty,
- * bootstrap throws — there is no hardcoded fallback.
- *
- * Configuration shape on the manifest entry:
- *   {
- *     host: string,
- *     port: number,
- *     database: string,
- *     user: string,
- *     passwordSecretRef: 'file:KEY' | 'env:KEY' | 'KEY',
- *     systemType: NonEmpty,        // gate-06 lookup key, also in allowedSystems
- *     allowedTables: string[],
- *     displayLabel?: string,
- *     maxRows?: number,
- *     maxConnections?: number,
- *     queryTimeoutMs?: number,
- *     statementTimeoutMs?: number,
- *     connectionTimeoutMs?: number,
- *     ssl?: boolean
- *   }
- */
-async function ensurePostgresConnectors(br: BootstrapResult): Promise<void> {
-  if (_postgresConnectors.length > 0) return;
-  const secretSource = br.transportContext.secretSource;
+const compositionLog: CompositionLog = (line, level) => {
+  if (level === 'warn') console.warn(line);
+  else console.log(line);
+};
+
+async function ensureTargetConnectors(br: BootstrapResult): Promise<void> {
+  if (_targetConnectorsBuilt) return;
   const payloadsRoot = path.join(DEFAULT_TRAIL_DIR, 'payloads');
-  const built: PostgresConnector[] = [];
-  for (const record of br.externals.connectorRecords) {
-    if (record.connectorType !== 'postgres') continue;
-    const cfg = record.configuration;
-    const passwordRef = cfg['passwordSecretRef'];
-    if (typeof passwordRef !== 'string' || passwordRef.length === 0) {
-      throw new Error(
-        `[bootstrap] connector '${record.connectorId}' (postgres) has no passwordSecretRef in its configuration. ` +
-          'Add e.g. passwordSecretRef: "file:POSTGRES_SALES_FINANCE_PASSWORD" and re-sign the manifest.'
-      );
-    }
-    const password = await secretSource.resolve(passwordRef);
-    if (password === null || password.length === 0) {
-      throw new Error(
-        `[bootstrap] connector '${record.connectorId}' (postgres) password secret '${passwordRef}' did not resolve. ` +
-          'Seed it via the admin dashboard secret form or set the corresponding env var, then restart.'
-      );
-    }
-    const systemTypeRaw = cfg['systemType'];
-    if (typeof systemTypeRaw !== 'string' || systemTypeRaw.length === 0) {
-      throw new Error(
-        `[bootstrap] connector '${record.connectorId}' (postgres) configuration is missing systemType.`
-      );
-    }
-    const allowedTablesRaw = cfg['allowedTables'];
-    const allowedTables = Array.isArray(allowedTablesRaw)
-      ? allowedTablesRaw.filter((t): t is string => typeof t === 'string')
-      : [];
-    const factoryConfig: PostgresConnectorFactoryConfig = {
-      systemType: systemTypeRaw as NonEmpty,
-      dataClass: record.dataClass,
-      host: typeof cfg['host'] === 'string' ? cfg['host'] : '127.0.0.1',
-      port: typeof cfg['port'] === 'number' ? cfg['port'] : 5432,
-      database: typeof cfg['database'] === 'string' ? cfg['database'] : '',
-      user: typeof cfg['user'] === 'string' ? cfg['user'] : '',
-      password,
-      allowedTables,
-      payloadsRoot,
-      ...(typeof cfg['displayLabel'] === 'string' ? { displayLabel: cfg['displayLabel'] } : {}),
-      ...(typeof cfg['maxRows'] === 'number' ? { maxRows: cfg['maxRows'] } : {}),
-      ...(typeof cfg['maxConnections'] === 'number'
-        ? { maxConnections: cfg['maxConnections'] }
-        : {}),
-      ...(typeof cfg['queryTimeoutMs'] === 'number'
-        ? { queryTimeoutMs: cfg['queryTimeoutMs'] }
-        : {}),
-      ...(typeof cfg['statementTimeoutMs'] === 'number'
-        ? { statementTimeoutMs: cfg['statementTimeoutMs'] }
-        : {}),
-      ...(typeof cfg['connectionTimeoutMs'] === 'number'
-        ? { connectionTimeoutMs: cfg['connectionTimeoutMs'] }
-        : {}),
-      ...(typeof cfg['ssl'] === 'boolean' ? { ssl: cfg['ssl'] } : {}),
-    };
-    built.push(buildPostgresConnector(factoryConfig));
-    console.log(
-      `[bootstrap] postgres connector '${record.connectorId}' constructed for system '${systemTypeRaw}'`
-    );
-  }
-  _postgresConnectors = built;
+  const records = br.externals.connectorRecords;
+  _postgres = await buildPostgresConnectors(records, {
+    secretSource: br.transportContext.secretSource,
+    payloadsRoot,
+    build: buildPostgresConnector,
+    log: compositionLog,
+  });
+  _mailpit = buildMailpitConnectors(records, {
+    payloadsRoot,
+    build: buildMailpitConnector,
+    log: compositionLog,
+  });
+  _targetConnectorsBuilt = true;
 }
 
 function getPostgresConnectors(): readonly PostgresConnector[] {
-  return _postgresConnectors;
-}
-
-// ---------------------------------------------------------------------------
-// Mailpit connector instances — composition root.
-// One instance per enabled manifest entry of connectorType=mailpit. Each
-// instance owns its own SMTP/HTTP-API endpoint pair against a local Mailpit
-// substrate. Built once at bootstrap. Mirror of the postgres pattern above.
-//
-// Configuration shape on the manifest entry:
-//   {
-//     systemType: NonEmpty,               // gate-06 lookup key, also in allowedSystems
-//     smtpHost: string,                   // default 127.0.0.1
-//     smtpPort: number,                   // default 1025
-//     apiBaseUrl: string,                 // default http://127.0.0.1:8025
-//     tlsMode: 'none' | 'starttls' | 'tls',  // only 'none' in v0.1
-//     authMode: 'none' | 'plain',         // only 'none' in v0.1
-//     allowedSenders: string[],           // concrete addresses, no wildcards
-//     allowedRecipients: string[],        // concrete addresses, no wildcards
-//     allowedDomains: string[],           // concrete domain literals, no wildcards
-//     queryLimit?: number,                // default 200
-//     displayLabel?: string,
-//     defaultDomain?: string,
-//     smtpTimeoutMs?: number,
-//     httpTimeoutMs?: number,
-//   }
-// ---------------------------------------------------------------------------
-let _mailpitConnectors: readonly MailpitConnector[] = [];
-
-async function ensureMailpitConnectors(br: BootstrapResult): Promise<void> {
-  if (_mailpitConnectors.length > 0) return;
-  const payloadsRoot = path.join(DEFAULT_TRAIL_DIR, 'payloads');
-  const built: MailpitConnector[] = [];
-  for (const record of br.externals.connectorRecords) {
-    if (record.connectorType !== 'mailpit') continue;
-    const cfg = record.configuration;
-    const systemTypeRaw = cfg['systemType'];
-    if (typeof systemTypeRaw !== 'string' || systemTypeRaw.length === 0) {
-      throw new Error(
-        `[bootstrap] connector '${record.connectorId}' (mailpit) configuration is missing systemType.`
-      );
-    }
-    const factoryConfig: MailpitConnectorFactoryConfig = mailpitConfigFromManifestRecord(record, {
-      systemType: systemTypeRaw as NonEmpty,
-      dataClass: record.dataClass,
-      payloadsRoot,
-    });
-    built.push(buildMailpitConnector(factoryConfig));
-    console.log(
-      `[bootstrap] mailpit connector '${record.connectorId}' constructed for system '${systemTypeRaw}'`
-    );
-  }
-  _mailpitConnectors = built;
+  return _postgres.connectors;
 }
 
 function getMailpitConnectors(): readonly MailpitConnector[] {
-  return _mailpitConnectors;
+  return _mailpit.connectors;
 }
 
 /**
@@ -455,59 +350,36 @@ const program = createCli({
     // dependencies are in scope, so the wiring lives here. Probes do not
     // mutate the manifest and do not enter the runtime Gate 01-07 chain;
     // the routes that consume this map are explicitly outside NXS dispatch.
-    const connectorProbeHandlers = new Map<string, import('@nexus/api').ConnectorProbeHandler>();
-    const probePayloadsRoot = path.join(DEFAULT_TRAIL_DIR, 'admin-probes');
-    connectorProbeHandlers.set('mailpit', {
-      probe: async record => {
-        const systemTypeRaw = record.configuration['systemType'];
-        const systemType =
-          typeof systemTypeRaw === 'string' && systemTypeRaw.length > 0
-            ? (systemTypeRaw as NonEmpty)
-            : (record.connectorId as NonEmpty);
-        const cfg = mailpitConfigFromManifestRecord(record, {
-          systemType,
-          dataClass: record.dataClass as DataClass,
-          payloadsRoot: probePayloadsRoot,
-        });
-        const c = buildMailpitConnector(cfg);
-        const r = await c.probe();
-        return {
-          probedAt: new Date().toISOString(),
-          connectorId: record.connectorId,
-          connectorType: record.connectorType,
-          healthy: r.healthy,
-          detail: { smtp: r.smtp, api: r.api },
-        };
-      },
-      testConnection: async record => {
-        const systemTypeRaw = record.configuration['systemType'];
-        const systemType =
-          typeof systemTypeRaw === 'string' && systemTypeRaw.length > 0
-            ? (systemTypeRaw as NonEmpty)
-            : (record.connectorId as NonEmpty);
-        const cfg = mailpitConfigFromManifestRecord(record, {
-          systemType,
-          dataClass: record.dataClass as DataClass,
-          payloadsRoot: probePayloadsRoot,
-        });
-        const c = buildMailpitConnector(cfg);
-        const r = await c.testConnection({ runId: record.runId });
-        const out: import('@nexus/api').ConnectorTestResult = {
-          probedAt: new Date().toISOString(),
-          connectorId: record.connectorId,
-          connectorType: record.connectorType,
-          ok: r.ok,
-          runId: r.runId,
-          detail: {
-            sent: r.sent,
-            retrieved: r.retrieved,
-            durationMs: r.durationMs,
-          },
-          ...(r.error !== undefined ? { error: r.error } : {}),
-        };
-        return out;
-      },
+    // AMEND-nexus-admin-connector-wiring Law 4 — one handler per reachable
+    // connector type (postgres, mailpit). Each call builds a short-lived
+    // connector from the saved manifest entry and the resolvable secret.
+    const connectorProbeHandlers = buildConnectorProbeHandlers({
+      secretSource: br.transportContext.secretSource,
+      payloadsRoot: path.join(DEFAULT_TRAIL_DIR, 'admin-probes'),
     });
+
+    // ── Connector admin surface (AMEND-nexus-admin-connector-wiring) ────
+    // Everything the admin dashboard's connector panel reads or writes
+    // through, built in one place and handed to the server as one group
+    // so no return path below can wire half of it:
+    //   connectorCapabilities   — by connectorId, from built instances (Law 5)
+    //   connectorSetupStatuses  — ready / needs_setup per connector (Law 3)
+    //   connectorTypes          — fields each registered factory accepts (Law 1)
+    //   connectorEntryValidator — whole-entry check before a write is signed (Law 2)
+    //   connectorProbeHandlers  — probe / test-connection per type (Law 4)
+    const connectorFactoryRegistry = br.externals.connectorFactoryRegistry;
+    const connectorAdminDeps = {
+      connectorCapabilities: connectorCapabilitiesById({
+        records: br.externals.connectorRecords,
+        stubCapabilities: new StubConnector().supportedCapabilities(),
+        built: [_postgres.byConnectorId, _mailpit.byConnectorId],
+      }),
+      connectorSetupStatuses: [..._postgres.statuses, ..._mailpit.statuses],
+      connectorTypes: describeConnectorTypes(connectorFactoryRegistry.list()),
+      connectorEntryValidator: (candidate: unknown) =>
+        validateConnectorManifestEntry(candidate, connectorFactoryRegistry),
+      connectorProbeHandlers,
+    };
 
     // ── ORCH-WIRE-001: Step 22 — Orchestrator assembly ──────────────────
     const orchManifest = br.externals.orchestratorSockets[0];
@@ -526,7 +398,7 @@ const program = createCli({
         endpoints: br.endpoints,
         computeDigest,
         secretWriter,
-        connectorProbeHandlers,
+        ...connectorAdminDeps,
       };
     }
     console.log('[orch-wire] Step 22: assembling orchestrator...');
@@ -2451,22 +2323,6 @@ const program = createCli({
       outcomeCounts,
     };
 
-    // CLAUDE-CODE-ADMIN-PANELS-PHASE-D §1a — capabilities map keyed by
-    // connector systemType. Each enabled connector is instantiated
-    // once at boot and asked what it supports; the manifest's
-    // connectorType matches the connector's systemType so the surface
-    // composer can look up `connectorCapabilities.get(r.connectorType)`.
-    const stubConnectorInstance = new StubConnector();
-    const connectorCapabilities = new Map<string, readonly string[]>([
-      [stubConnectorInstance.systemType, stubConnectorInstance.supportedCapabilities()],
-    ]);
-    // Surface postgres-connector capabilities to the admin dashboard so the
-    // operator can see what each configured target advertises (read/write
-    // verbs, query/search capabilities) without having to read the source.
-    for (const pg of getPostgresConnectors()) {
-      connectorCapabilities.set(pg.systemType, pg.supportedCapabilities());
-    }
-
     const buildNxsContext = async (
       action: Omit<AgentAction, 'delegationSequence'>
     ): Promise<PipelineContext> => {
@@ -2654,8 +2510,7 @@ const program = createCli({
       // CLAUDE-CODE-NXS-WIRE-PHASE-B — runtime entry into the 7-gate chain.
       dispatchToNxs,
       // CLAUDE-CODE-ADMIN-PANELS-PHASE-D — admin-setup data threaded
-      // through to the connector + modes panels.
-      connectorCapabilities,
+      // through to the modes panel.
       nxsPolicySummary,
       // Manifest records for admin-setup projection (Claude C)
       identityRecords: br.externals.identityRecords,
@@ -2709,8 +2564,9 @@ const program = createCli({
       },
       // CLAUDE-CODE-SECRET-MANAGEMENT-SPEC — admin secret onboarding (write-only port).
       secretWriter,
-      // Admin diagnostic surface — probe/test-connection handler registry.
-      connectorProbeHandlers,
+      // Connector admin surface — capabilities, setup statuses, types,
+      // entry validator, probe/test-connection handlers.
+      ...connectorAdminDeps,
     };
   },
 });

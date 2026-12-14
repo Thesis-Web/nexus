@@ -25,6 +25,8 @@ import type { Express, Request, Response } from 'express';
 import type {
   ActorRegistry,
   Base64Url,
+  ConnectorConfigurationIssue,
+  ConnectorEntryValidator,
   ElevatedAuthProvider,
   InfraRunIdNamespace,
   LexiconMutation,
@@ -217,11 +219,18 @@ const PrincipalUpdateSchema = z
   })
   .strict();
 
+// AMEND-nexus-admin-connector-wiring §5 — `dataClass` is required on
+// create: the loader's entry schema requires it, and an entry written
+// without it made the whole connector manifest unloadable. These schemas
+// check the request's shape only; the full entry (loader schema, registered
+// type, factory configuration contract) is checked by the injected
+// ConnectorEntryValidator before anything is signed (Law 2).
 const ConnectorCreateSchema = z
   .object({
     connectorId: z.string().min(1),
     connectorType: z.string().min(1),
     allowedSystems: z.array(concreteSystem).min(1),
+    dataClass: z.string().min(1, { message: 'choose a data class' }),
     configuration: z.record(z.unknown()).optional(),
     enabled: z.boolean().optional(),
   })
@@ -231,6 +240,7 @@ const ConnectorUpdateSchema = z
   .object({
     connectorType: z.string().min(1).optional(),
     allowedSystems: z.array(concreteSystem).min(1).optional(),
+    dataClass: z.string().min(1).optional(),
     configuration: z.record(z.unknown()).optional(),
     enabled: z.boolean().optional(),
   })
@@ -849,6 +859,25 @@ function sendValidationError(res: Response, err: z.ZodError): void {
 }
 
 /**
+ * AMEND-nexus-admin-connector-wiring Law 2 — the refusal for a connector
+ * entry the loader or its factory would not accept. Same wire shape as a
+ * request-schema refusal, so the dashboard prints both the same way.
+ */
+function connectorEntryRefused(issues: readonly ConnectorConfigurationIssue[]): {
+  readonly kind: 'failed';
+  readonly reason: string;
+  readonly statusCode: number;
+  readonly details: ReadonlyArray<{ readonly path: string; readonly message: string }>;
+} {
+  return {
+    kind: 'failed',
+    reason: 'Validation failed',
+    statusCode: 400,
+    details: issues.map(issue => ({ path: issue.path, message: issue.message })),
+  };
+}
+
+/**
  * F4.13 §3.1 — bridge a Zod schema into the `withAdminMutation` parsePayload
  * signature. Mirrors the wire shape of `sendValidationError` so existing
  * callers that asserted on the `{ error: 'Validation failed', details }`
@@ -1026,6 +1055,13 @@ export interface AdminWriterRouteDeps {
    * 501 — the rest of the writer surface keeps working.
    */
   readonly secretWriter?: SecretWriter;
+  /**
+   * AMEND-nexus-admin-connector-wiring Law 2 — validates a whole connector
+   * manifest entry (loader schema, registered type, factory configuration
+   * contract) before it is signed. Absent → connector create/update 501:
+   * an unvalidated entry is never written.
+   */
+  readonly connectorEntryValidator?: ConnectorEntryValidator;
   /**
    * Run ledger writer for credential-lifecycle audit events
    * (`secret_stored` / `secret_removed`). When omitted, secret writes still
@@ -1855,6 +1891,13 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
         if (!deps.manifestWriter) {
           return { kind: 'failed', reason: 'Manifest writer not configured', statusCode: 501 };
         }
+        if (!deps.connectorEntryValidator) {
+          return {
+            kind: 'failed',
+            reason: 'Connector entry validator not configured',
+            statusCode: 501,
+          };
+        }
         const lock = acquireLock(MANIFEST_CONNECTORS, ctx.opener);
         if (!lock.ok) {
           return {
@@ -1869,6 +1912,11 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
             enabled: payload.enabled ?? true,
             configuration: payload.configuration ?? {},
           };
+          const validation = deps.connectorEntryValidator(entry);
+          if (!validation.ok) {
+            releaseLock(MANIFEST_CONNECTORS, ctx.opener);
+            return connectorEntryRefused(validation.issues);
+          }
           await deps.manifestWriter.addEntry(
             MANIFEST_CONNECTORS,
             'connectors',
@@ -1897,6 +1945,13 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
         if (!deps.manifestWriter) {
           return { kind: 'failed', reason: 'Manifest writer not configured', statusCode: 501 };
         }
+        if (!deps.connectorEntryValidator) {
+          return {
+            kind: 'failed',
+            reason: 'Connector entry validator not configured',
+            statusCode: 501,
+          };
+        }
         const lock = acquireLock(MANIFEST_CONNECTORS, ctx.opener);
         if (!lock.ok) {
           return {
@@ -1907,6 +1962,21 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
         }
         try {
           const cid = String(ctx.req.params['connectorId']);
+          // Law 2 — validate the entry as it will stand after the patch.
+          // A patch that is well-formed alone can still leave an entry the
+          // loader or the factory refuses.
+          const current = (
+            await deps.manifestWriter.readEntries(MANIFEST_CONNECTORS, 'connectors')
+          ).find(e => e['connectorId'] === cid);
+          if (current === undefined) {
+            releaseLock(MANIFEST_CONNECTORS, ctx.opener);
+            return { kind: 'failed', reason: `Entry ${cid} not found`, statusCode: 404 };
+          }
+          const validation = deps.connectorEntryValidator({ ...current, ...payload });
+          if (!validation.ok) {
+            releaseLock(MANIFEST_CONNECTORS, ctx.opener);
+            return connectorEntryRefused(validation.issues);
+          }
           await deps.manifestWriter.updateEntry(
             MANIFEST_CONNECTORS,
             'connectors',

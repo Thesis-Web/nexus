@@ -187,6 +187,13 @@ export type AdminMutationHandlerOutcome =
       readonly kind: 'failed';
       readonly reason: string;
       readonly statusCode?: number;
+      /**
+       * Field-level reasons for a refusal the handler decided after the
+       * payload parsed (e.g. a merged manifest entry that does not
+       * validate). Returned to the caller as `details`, the same wire
+       * shape a parsePayload refusal uses. Never contains a value.
+       */
+      readonly details?: ReadonlyArray<{ readonly path: string; readonly message: string }>;
     };
 
 export interface AdminMutationHandlerCtx {
@@ -480,7 +487,11 @@ export function withAdminMutation<TPayload>(
         actorId: auth.actorId as Uuid,
         reason: outcome.reason,
       });
-      res.status(outcome.statusCode ?? 500).json({ ok: false, error: outcome.reason });
+      res.status(outcome.statusCode ?? 500).json({
+        ok: false,
+        error: outcome.reason,
+        ...(outcome.details !== undefined ? { details: outcome.details } : {}),
+      });
       return;
     }
     try {

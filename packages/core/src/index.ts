@@ -181,6 +181,9 @@ export { EvidenceGate } from './gates/07-evidence.gate.js';
 // §SPEC-ADMIN-WRITER §3 — Generic manifest YAML writer
 export { ManifestWriterService } from './manifest/manifest-writer-service.js';
 export type { ManifestWriterConfig } from './manifest/manifest-writer-service.js';
+// AMEND-nexus-admin-connector-wiring Law 2 — write-side connector entry validation
+export { validateConnectorManifestEntry } from './manifest/connectors/connector-entry-validation.js';
+export type { ConnectorEntryValidationResult } from './manifest/connectors/connector-entry-validation.js';
 
 // §28.2 — Lexical Normalizer (verb cleanup helper, still load-bearing for
 // the planner's deterministic verb resolution). The post-inference

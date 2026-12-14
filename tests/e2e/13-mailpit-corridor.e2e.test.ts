@@ -120,6 +120,7 @@ async function installMailpitConnectorViaDashboard(harness: E2EHarness): Promise
     connectorId: MAILPIT_CONNECTOR_ID,
     connectorType: 'mailpit',
     allowedSystems: [MAILPIT_CONNECTOR_ID],
+    dataClass: 'internal',
     enabled: true,
     configuration: {
       systemType: MAILPIT_CONNECTOR_ID,
