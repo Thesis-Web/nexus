@@ -30,6 +30,12 @@ interface SidebarProps {
   activeRunId: string | null;
   files: FileEntry[];
   onSelectRun: (runId: string) => void;
+  /**
+   * A request that has been sent and not yet answered. It has no run id
+   * yet, so it cannot be selected; it is listed so the person can see it
+   * is being worked on.
+   */
+  pendingRun?: { title: string } | null;
 }
 
 function timeAgo(iso: string): string {
@@ -42,14 +48,30 @@ function timeAgo(iso: string): string {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
-export function Sidebar({ runs, activeRunId, files, onSelectRun }: SidebarProps) {
+export function Sidebar({
+  runs,
+  activeRunId,
+  files,
+  onSelectRun,
+  pendingRun = null,
+}: SidebarProps) {
   return (
     <aside className="nx-sidebar">
       <div className="nx-sidebar-section">
         <div className="nx-sidebar-label">Runs</div>
-        {runs.length === 0 && (
+        {runs.length === 0 && pendingRun === null && (
           <div style={{ fontSize: '12px', color: 'var(--nx-text-muted)', padding: '4px 10px' }}>
             No runs yet
+          </div>
+        )}
+        {pendingRun !== null && (
+          <div className="nx-run-item nx-run-item--active" data-testid="pending-run">
+            <div className="nx-run-item-title nx-run-item-title--active">
+              <span style={{ color: 'var(--nx-green)', fontWeight: 600 }}>Working…</span>
+              <br />
+              {pendingRun.title}
+            </div>
+            <div className="nx-run-item-meta">sent, waiting for Nexus</div>
           </div>
         )}
         {runs.map(run => {

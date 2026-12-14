@@ -41,6 +41,36 @@ describe('Sidebar run list', () => {
     expect(screen.queryByText(/Denied/)).toBeNull();
   });
 
+  it('lists a request that has been sent and not yet answered, above the runs', () => {
+    render(
+      <Sidebar
+        runs={[run({ status: 'closed', outcome: 'success', title: 'earlier run' })]}
+        activeRunId={null}
+        files={[]}
+        onSelectRun={vi.fn()}
+        pendingRun={{ title: 'search sales records' }}
+      />
+    );
+    expect(screen.queryByText('No runs yet')).toBeNull();
+    const pending = screen.getByTestId('pending-run');
+    expect(pending.textContent).toContain('Working…');
+    expect(pending.textContent).toContain('search sales records');
+  });
+
+  it('does not say "No runs yet" while the first request is being worked on', () => {
+    render(
+      <Sidebar
+        runs={[]}
+        activeRunId={null}
+        files={[]}
+        onSelectRun={vi.fn()}
+        pendingRun={{ title: 'first' }}
+      />
+    );
+    expect(screen.queryByText('No runs yet')).toBeNull();
+    expect(screen.getByTestId('pending-run')).toBeTruthy();
+  });
+
   it('keeps Denied, Error and Completed for those outcomes', () => {
     show(run({ status: 'closed', outcome: 'denied' }));
     expect(screen.getByText(/^Denied — /)).toBeTruthy();

@@ -19,6 +19,7 @@ import { useElevatedSession } from './hooks/use-elevated-session.js';
 import { useRoute } from './hooks/use-route.js';
 import { Login } from './components/login.js';
 import { Sidebar, type RunEntry, type RunOutcome } from './components/sidebar.js';
+import { RunPendingNotice } from './components/run-pending-notice.js';
 import { PromptPanel, type PromptSubmission } from './components/prompt-panel.js';
 import { RunDisplay } from './components/run-display.js';
 import { AdminEntryButton } from './components/admin/admin-entry-button.js';
@@ -59,6 +60,9 @@ function App() {
   const [models, setModels] = useState<CatalogItem[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceCatalogItem[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  // The request between "Send" and the server's answer (F-26). It has no
+  // run id yet; see RunPendingNotice.
+  const [pendingRun, setPendingRun] = useState<{ title: string; startedAt: string } | null>(null);
   const [selectedAgent, setSelectedAgent] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
   const [selectedWorkspace, setSelectedWorkspace] = useState('');
@@ -112,6 +116,10 @@ function App() {
   const handleSubmit = useCallback(
     async (submission: PromptSubmission) => {
       setSubmitting(true);
+      setPendingRun({
+        title: submission.prompt.slice(0, 60) || 'Governed run',
+        startedAt: new Date().toISOString(),
+      });
       setPlanRejection(null);
       setSubmitError(null);
       try {
@@ -208,6 +216,7 @@ function App() {
         setSubmitError(err instanceof Error ? err.message : 'Network error while creating run.');
       } finally {
         setSubmitting(false);
+        setPendingRun(null);
       }
     },
     [runEvents, selectedAgent, selectedModel, selectedWorkspace]
@@ -384,18 +393,26 @@ function App() {
           activeRunId={activeRunId}
           files={files}
           onSelectRun={handleSelectRun}
+          pendingRun={pendingRun}
         />
 
         <main className="nx-main">
-          <RunDisplay
-            runId={activeRunId}
-            events={runEvents.events}
-            status={runEvents.status}
-            planRejection={planRejection}
-            chatWorkspaces={workspaces
-              .filter(w => w.selectable && w.entryMode === 'free_chat')
-              .map(w => w.name)}
-          />
+          {/* While a request is sent and not yet answered, the notice stands
+              in for the timeline: the earlier run's steps under a "working"
+              notice would read as the new request's steps. */}
+          {pendingRun !== null ? (
+            <RunPendingNotice title={pendingRun.title} startedAt={pendingRun.startedAt} />
+          ) : (
+            <RunDisplay
+              runId={activeRunId}
+              events={runEvents.events}
+              status={runEvents.status}
+              planRejection={planRejection}
+              chatWorkspaces={workspaces
+                .filter(w => w.selectable && w.entryMode === 'free_chat')
+                .map(w => w.name)}
+            />
+          )}
 
           {/* CLAUDE-CODE-FIX-SSE-AND-PLAN-REVIEW BUG-1: surface errors that
               previously failed silently. submitError covers POST-level
