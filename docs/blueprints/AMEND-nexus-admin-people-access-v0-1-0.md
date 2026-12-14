@@ -1,6 +1,6 @@
 # AMEND-nexus-admin-people-access — v0.1.0
 
-**Status:** DRAFT, being implemented on branch `fix/setup-friction-20261214`; pending owner ratification. Owner direction 2026-12-14: "dev admin has to setup all the roles and stuff ... we had an onboarding that I had started and quit ... take the time and do it correct and you will never have to do it again."
+**Status:** IMPLEMENTED on branch `fix/setup-friction-20261214` (commits `0b279f3`, `d51b1a4`), walked live in the dashboard 2026-12-14; pending owner ratification. Owner direction 2026-12-14: "dev admin has to setup all the roles and stuff ... we had an onboarding that I had started and quit ... take the time and do it correct and you will never have to do it again." Sections §3 to §6 are written as built; Laws I and J were added during the build, each from a hole found by a test or by the live walk.
 **Authored:** 2026-12-14.
 **Authors:** James Huson (owner) + Claude (drafter).
 **Amends:**
@@ -45,58 +45,49 @@ Conclusion: a person can be given an envelope (P2) and an actor (P3), and a seed
 
 **Law D — Roles are a governed set, written only through a signed mutation.** `PUT /workspace/admin/setup/actors/:actorId/roles` (`actor_roles_update`) replaces an actor's roles. A role outside the catalog (`nexus-admin`, `workspace-user`) is refused. Only a HUMAN actor may hold a role. **Last-admin guard:** a write that would leave no enabled actor holding the admin role is refused (`last_admin`); the actor delete and disable paths apply the same guard.
 
-**Law E — Making an admin makes the admin whole.** Granting `nexus-admin` ensures the principal's server-side signing keypair exists (outline §S), generating it if absent. Revoking the role does not delete the keypair's public half: past signatures stay verifiable.
+**Law E — Making an admin makes the admin whole.** Granting `nexus-admin` ensures the principal's server-side signing keypair exists (outline §S), generating it if absent and never replacing one that exists. Revoking the role leaves the keypair where it is: the role is read on every request, so the server signs nothing for a principal who no longer holds it (E2E-154), past signatures stay verifiable, and a re-grant reuses the same key. Retiring or rotating an admin key is §S work and is not done here (§8).
 
 **Law F — Credentials are issued once and stored hashed.** `POST /workspace/admin/setup/actors/:actorId/credentials` (`credential_issue`) generates an API key server-side, returns it **once**, and stores only its SHA-256 digest with `{ credentialId, actorId, issuedAt, issuedBy }`. `DELETE .../credentials/:credentialId` (`credential_revoke`) takes effect immediately. Lists show metadata only. Keys from files (dev-admin, the ladder) keep working and are listed as `source: 'file'`, not revocable from the dashboard. Only an enabled HUMAN actor may be issued a key. Where the configured identity provider is not the reference adapter, both routes answer 501: that provider issues credentials.
 
-**Law G — The dialog offers what the provider accepts.** The session and elevation endpoints report the provider's supported methods; the elevation dialog offers those, the session's own method first.
+**Law G — The dialog offers what the provider accepts.** `/workspace/me` reports `elevatedAuthMethods`, taken from the credential verifier's `supportedMethods`; the elevation dialog offers only those, and a challenge for any other method is refused (400).
 
-**Law H — A session can be ended.** The workspace has a Sign out control; it revokes the elevated session, if any, and discards the token.
+**Law H — A session can be ended.** The workspace has a labelled Sign out control. `POST /workspace/auth/logout` revokes the workspace session and the caller's elevated session on the server and writes `workspace_vault_session_closed`; the client then forgets the token.
 
-## §3. Contracts
+**Law I — A disabled actor has no identity.** Both identity providers (`RegistryBackedIdentityProvider`, the reference `IdentityProvider`) resolve a disabled actor to nothing. Disabling a person ends their live session at its next request and refuses their next sign-in and their next run at Gate 01. Before this, `enabled` was stored and read by no one.
+
+**Law J — A record with history is kept.** Sessions and delegations refer to the actor and principal they were made for. Removing an actor or principal that anything refers to is refused with `409 has_history`, in words, and a refused removal changes nothing (no key is revoked). Removing a person's access deletes their HUMAN actor when it has no history and keeps their principal; `DELETE /workspace/admin/principals/:principalId` (`principal_deregister`) removes a principal that no actor is bound to and nothing refers to.
+
+## §3. Contracts (as built)
 
 `packages/contracts`:
 
-```ts
-/** Law D — the governed role set. */
-export const ROLE_CATALOG: readonly { role: NonEmpty; label: string; grants: string }[];
-export type AdminMutationKind = … | 'actor_roles_update' | 'credential_issue' | 'credential_revoke';
+- `utils/role-guard.ts`: `ROLE_CATALOG` (`nexus-admin`, `workspace-user`, each with label and grants), `isCatalogRole`, `wouldLeaveNoAdmin(actors, change)` (pure), `RUN_TYPE_KINDS`, `FIREWALL_TRANSIT_CLASSES`.
+- `interfaces/actor-credentials.ts`: `ActorCredentialRecord { credentialId, actorId, issuedAt, issuedBy }`; `ActorCredentialStore { add(record, keyDigest), list, listByActor, findActorByDigest, remove, removeByActor }`; `ActorCredentialIssuer { issue(actorId, issuedBy), revoke(actorId, credentialId), revokeAllForActor, list }`. The routes depend on the issuer port, not on the store: an enterprise identity adapter supplies no issuer and the page says keys are managed by the provider.
+- `AdminMutationKind` gains `actor_roles_update`, `credential_issue`, `credential_revoke`, `principal_deregister`.
+- `PrincipalRegistry.delete?(principalId)` (Law J).
+- `ElevatedCredentialVerifier.supportedMethods?`, `ElevatedAuthProvider.supportedMethods?()` and `revokeSession?(id, principalId)` (Laws G, H).
 
-/** Law F — what is stored and listed. The key itself is never stored. */
-export interface ActorCredentialRecord {
-  readonly credentialId: Uuid;
-  readonly actorId: Uuid;
-  readonly issuedAt: IsoTimestamp;
-  readonly issuedBy: Uuid;          // admin principal
-  readonly source: 'issued' | 'file';
-}
-export interface ActorCredentialStore {
-  add(record: ActorCredentialRecord, keyDigest: Sha256Hex): Promise<void>;
-  listByActor(actorId: Uuid): Promise<ActorCredentialRecord[]>;
-  list(): Promise<ActorCredentialRecord[]>;
-  findActorByDigest(keyDigest: Sha256Hex): Promise<Uuid | null>;
-  remove(credentialId: Uuid): Promise<boolean>;
-}
-```
+## §4. Runtime (as built)
 
-## §4. Runtime
+1. **Roles.** `PUT /workspace/admin/setup/actors/:actorId/roles`; people only; unknown role 400; last-admin guard (409 `last_admin`) on role removal, disable and delete.
+2. **Admin keypair.** `ensureAdminSigningKeypair(keyDirectory, principalId)` in `core/crypto/key-manager.ts` (0600, never replaces); bound in `serve.ts`; called by the roles route when `nexus-admin` is granted (Law E).
+3. **Credentials.** `SqliteActorCredentialStore`, table `actor_credentials` in `nexus.db` beside the registries, holding a SHA-256 digest only. `ApiKeyAuthProvider.validate` checks the file keys, then the store by digest. `ReferenceCredentialIssuer` mints `nxk_` + 32 random bytes, base64url. Routes `POST …/actors/:actorId/credentials` and `DELETE …/credentials/:credentialId`. Deleting an actor revokes its keys after the delete succeeds.
+4. **Catalog.** `GET /workspace/admin/setup/catalog` gains `roleCatalog`, `runTypes`, `transitClasses`, `credentials` (metadata, never a key) and `credentialIssuing`.
+5. **Disabled actors** resolve to no identity in both providers (Law I).
+6. **History.** `core/identity/record-history.ts` turns the foreign-key refusal into `409 has_history` for actors and principals (Law J).
+7. **Sessions.** `/workspace/me` adds `elevatedAuthMethods`; `POST /workspace/auth/logout` (Laws G, H).
+8. A person may hold no systems (an admin who only administers); an agent must hold at least one. A person's principal must carry `firewallTransitRights`, or the delegation mint refuses their runs; the page always writes both directions.
 
-1. **Roles.** `admin-writer.ts`: the roles route (Law D). Guard helper `wouldLeaveNoAdmin(actors, change)` is pure and unit-tested; the actor `PUT` (`enabled: false`) and `DELETE` paths call it.
-2. **Admin keypair.** The roles route calls the existing admin-key machinery to ensure the keypair when the admin role is granted (Law E).
-3. **Credentials.** `SqliteActorCredentialStore` (table `actor_credentials` in the workspace database, beside the registries). `ApiKeyAuthProvider.validate` checks the in-memory file keys, then the store by digest. Issue and revoke routes (Law F). Key format: `nxk_` + 32 random bytes, base64url.
-4. **Catalog.** `GET /workspace/admin/setup/catalog` gains `roleCatalog` and, per actor, `credentials` (metadata) so the page shows who can sign in.
-5. **Auth methods.** `/workspace/me` and the elevation challenge report `supportedAuthMethods` (Law G).
-
-## §5. Page — People & Access
+## §5. Page — People & Access (as built)
 
 A section of the Actors & Agents surface, above the agent table (`people-access-panel.tsx`; logic in `people-access-model.ts`, free of React).
 
-- **List.** One row per person = a principal joined to its HUMAN actor: name, email, OCT, risk tier, systems, roles, "can sign in" (credential count), enabled. A principal with no actor, or a HUMAN actor sharing another person's principal (P3), is shown as such with the action that repairs it.
-- **Add person.** Name, email, OCT level, risk tier, systems, capabilities, run types, roles. Saves the principal, then the actor bound to it (Law A, C). If the second write fails the row shows "no sign-in actor" with **Finish setup**.
-- **Edit access.** Same fields; writes principal and actor together (Law C).
-- **Roles.** Checkboxes from `roleCatalog` (Law D). The last-admin refusal is printed as sent.
-- **Sign-in key.** **Issue key** shows the key once, with a copy control and the sentence that it will not be shown again. **Revoke** per issued key, with a second confirmation.
-- The Actors & Agents form stops offering HUMAN; people are made here. Its refusals print `details`.
+- **List.** One row per person: name, email, roles, sign-in (key file, issued key count, none), state. States: active, disabled, no access (a principal no actor is bound to), shares a principal (a HUMAN actor on another person's principal). A principal that only agents act under is a service principal and is not listed.
+- **Add person.** Name, email, OCT level, risk tier, environment, systems, capabilities, run types, data out / data back classes, roles. Writes the principal, then the actor bound to it, then the roles (Laws A, C, D). If a later write fails the row shows "no access" with **Give access**.
+- **Edit access.** Same fields; writes principal and actor together; roles only when changed.
+- **Sign-in key.** **Issue sign-in key** shows the key once with "I have stored it"; **Revoke** with a second confirmation.
+- **Disable / Enable**, **Remove access** and, for a record with no access, **Remove record**, each destructive one with a second confirmation. Server refusals (`last_admin`, `has_history`, validation `details`) are printed as sent.
+- The agents panel lists and creates agents only, and offers the target systems of the configured connectors, not connector ids.
 
 Workspace: **Sign out** in the top bar (Law H). Elevation dialog per Law G.
 
@@ -104,15 +95,18 @@ Workspace: **Sign out** in the top bar (Law H). Elevation dialog per Law G.
 
 | File | Proves |
 |---|---|
-| `packages/contracts/src/utils/role-guard.test.ts` | `wouldLeaveNoAdmin`: role removal, disable, delete; alias `admin` counts; disabled admins do not |
-| `tests/api/admin-writer-roles.test.ts` | Law D: set roles; unknown role 400; non-HUMAN 400; last admin 409 on roles, disable and delete; ledger event; Law E keypair ensured |
-| `packages/identity-ref/src/auth/api-key.test.ts` | file keys still validate; issued key validates by digest; revoked key does not |
-| `packages/core/src/identity/sqlite-actor-credential-store.test.ts` | add, list, find by digest, remove; the key is not recoverable from the table |
-| `tests/api/admin-writer-credentials.test.ts` | Law F: issue returns the key once and stores only a digest; non-HUMAN and disabled refused; revoke; 501 without a store; nothing in ledger or list contains the key |
-| `packages/workspace-ref/src/client/components/admin/panels/people-access-model.test.ts` | join of principals and actors; the repair states; envelope → both payloads (Law C) |
-| `packages/workspace-ref/src/client/components/admin/panels/people-access-panel.test.tsx` | add person calls principal then actor; edit writes both; roles; issue shows the key once; revoke confirms |
-| `packages/workspace-ref/src/client/components/*.test.tsx` | Sign out clears the session; elevation dialog offers the provider's methods |
-| `tests/integration/admin-people-access.integration.test.ts` | Through the routes with real stores: create person → issue key → sign in with it → run identity resolves to that principal → revoke → sign-in refused |
+| `packages/contracts/src/utils/role-guard.test.ts` (10) | `wouldLeaveNoAdmin` on role removal, disable, delete; disabled admins do not count |
+| `packages/core/src/identity/actor-credential-store.test.ts` (7) | add, list, find by digest, remove; the key is not recoverable from the table |
+| `packages/core/src/crypto/admin-signing-keypair.test.ts` (5) | keypair made 0600, never replaced, principal id checked |
+| `packages/core/src/identity/registry-identity-provider.test.ts` (2), `identity-ref` provider tests | Law I |
+| `packages/core/src/identity/registry-history.test.ts` (6) | Law J in both registries |
+| `packages/identity-ref/src/auth/api-key.test.ts` (10) | file keys still validate; issued key validates by digest; revoked key does not |
+| `tests/api/admin-writer-people-access.test.ts` (34) | Laws C, D, E, F, J through the routes: roles, last admin, keypair, issue once, revoke, ledger events, refused removal revokes nothing, principal removal |
+| `packages/workspace-ref/…/people-access-model.test.ts` (14), `people-access-panel.test.tsx` (21), `actor-agent-setup-panel.test.tsx` (5) | the page and the agents panel |
+| `elevated-auth-provider.test.ts`, `admin-reauth-gate.test.tsx`, `sign-out-button.test.tsx`, `use-auth.test.tsx` | Laws G, H |
+| `tests/e2e/15-people-access.e2e.test.ts` (10, E2E-150 to 159) | against a booted Nexus: new person, own key signs in as themselves, second admin signs their own write, demoted admin signs nothing, last admin kept, revoke, disable ends the session, delete takes the keys, re-auth methods, logout |
+
+One test was not seen red first: the `ensureAdminSigningKeypair` unit test was written in the same step as the function.
 
 ## §7. Out of scope
 
@@ -120,3 +114,14 @@ Workspace: **Sign out** in the top bar (Law H). Elevation dialog per Law G.
 - Role → capability mapping (OR-DASH-001, pending ratification): roles stay the two the code reads.
 - Self-service (a person asking for their own access).
 - Per-(OCT, risk) tuples for one person (owner note 2026-05-27): a different envelope shape, needing its own design.
+
+
+## §8. Live proof and open points (2026-12-14)
+
+Walked in a browser through the dashboard only, as dev-admin: added a person with her own principal and actor; issued her key (shown once); signed out with the Sign out button; signed in as her; she saw only the sales agent and her governed run completed (`run_closed: completed`); granted her `nexus-admin`; she signed in, re-authenticated with her own key and made a signed admin write; role removed; key revoked; access removed; removal of her record refused with `has_history` (Law J), so the record stays with no access.
+
+Open, for the owner:
+
+- **Admin key retirement.** A principal who was an admin keeps a keypair under `keys/admins/`. Its public half is what the mode manager, the signing council and the OCT manager read to know an admin, so it cannot simply be moved; retiring or rotating it needs an outline §S ruling.
+- **Role → capability mapping** (OR-DASH-001) is still unratified: roles stay the two the code reads.
+- The ten ladder users still sign in from key files; nothing here changes them.

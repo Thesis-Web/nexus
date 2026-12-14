@@ -41,6 +41,8 @@ F. **End-to-end workspace setup test**: a fresh checkout with no `config/` overr
 | Connectors | `/workspace/admin/setup/connectors` (POST/PUT/DELETE) | `connector-setup-panel.tsx` (full CRUD + wildcard reject) | `config/connectors/connectors.v1.yaml` |
 
 > **Corrected 2026-12-14 (AMEND-nexus-admin-connector-wiring-v0-1-0).** The Connectors row above was not "no work": the panel could not set `dataClass` or any configuration field, could not set a secret, could not re-enable a disabled connector, and an entry it added made the connector manifest unloadable. That amendment closes it: the form is generated from each connector type's factory contract, the writer validates the whole entry before signing, and probe / test-connection are reachable from the panel.
+
+> **Corrected 2026-12-14 (AMEND-nexus-admin-people-access-v0-1-0).** The Actors & Agents row above was not complete either: the panel made a new person's actor on the admin's own principal, could not write roles, could not issue a sign-in key, and the principal writer (`/workspace/admin/principals`) had no page calling it. People are now set up in the People & Access section of that surface; the actor panel is for agents only.
 | Secrets (key=value) | `/workspace/admin/setup/secrets` (GET status / POST / DELETE) | embedded in endpoint panel | `keys/secrets.json` |
 
 ### §2.2 Read-only today — addressed by this spec

@@ -229,6 +229,14 @@ For each module: **WHAT** it is, **RESPONSIBILITIES**, **LISTENS TO**,
   install).
 - **TARGET ADAPTERS**: AWS IAM, Microsoft Entra, Keycloak, OIDC, SAML,
   custom API-token.
+- **PEOPLE IN THE REFERENCE IMPL**
+  (AMEND-nexus-admin-people-access-v0-1-0): an admin sets a person up in
+  the dashboard and issues their sign-in key there. The key is shown
+  once; only its SHA-256 digest is stored. A disabled actor has no
+  identity: no sign-in, no session, no run. A session can be ended
+  (sign out) and re-authentication offers only the methods the provider
+  can check. Under an enterprise adapter the provider issues credentials
+  and the dashboard says so.
 
 ### B. RBAC (PLUG-AND-PLAY)
 
@@ -248,6 +256,13 @@ For each module: **WHAT** it is, **RESPONSIBILITIES**, **LISTENS TO**,
 - **REFERENCE IMPL**: RIA (Reference Identity Adapter).
 - **TARGET ADAPTERS**: AWS IAM policies, Microsoft Entra roles,
   Keycloak realms, custom.
+- **PEOPLE & ACCESS** (AMEND-nexus-admin-people-access-v0-1-0): each
+  person has their own principal (the envelope above) and one HUMAN
+  actor bound to it; the dashboard writes both together so they do not
+  drift. Roles are a governed set (`nexus-admin`, `workspace-user`)
+  written only through a signed admin mutation; the last enabled admin
+  cannot be demoted, disabled or removed. A record that sessions or
+  delegations refer to is kept, not deleted.
 - **THE FULL CLAIMS PAYLOAD RBAC POPULATES** (consumed by Orch + NXS +
   NVG + Agent runtime — Mailbox + Compile + Return do NOT read claims):
   - principalId, displayName
@@ -822,6 +837,12 @@ Two distinct surfaces sharing one component (and one governance regime):
   delegation envelopes.
 - **Lexicon mutations specifically require two distinct admin
   signatures** (double-admin pattern).
+- **Granting `nexus-admin` makes the keypair**
+  (AMEND-nexus-admin-people-access-v0-1-0 Law E): until 2026-12-14 only
+  dev-admin had one, so a second admin could sign nothing and the
+  double-admin pattern had no second signer. Revoking the role leaves
+  the keypair in place (the role is read on every request); retiring or
+  rotating an admin key is not yet ruled.
 
 ---
 
