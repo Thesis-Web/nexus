@@ -42,6 +42,7 @@ import {
   decomposeLexically,
   describeUnassigned,
   type LexicalDecompositionNoAgent,
+  type LexicalDecompositionUnmappable,
 } from './lexical-decomposition.js';
 import { resolveLexical } from './lexical-resolver.js';
 import type { LexicalResolutionResult, LexiconTablesV1 } from './types.js';
@@ -86,6 +87,18 @@ export interface PreflightRejectMalformed {
   rejection: PlanRejection;
 }
 
+/**
+ * The words name no action this workspace knows (no intent, an ambiguous
+ * intent, or a blocked alias). The planner answers exactly as Branch 4
+ * does for the same words: a pick decides who, never what
+ * (AMEND-nexus-planner-agent-assignment-v0-1-0 Law 1).
+ */
+export interface PreflightUnmappable {
+  kind: 'unmappable';
+  resolution: LexicalResolutionResult;
+  decomposed: LexicalDecompositionUnmappable;
+}
+
 export interface PreflightRejectFromAssembly {
   kind: 'reject_from_assembly';
   rejection: PlanRejection;
@@ -95,6 +108,7 @@ export type PreflightResult =
   | PreflightPassResult
   | PreflightRejectWithSuggestions
   | PreflightRejectMalformed
+  | PreflightUnmappable
   | PreflightRejectFromAssembly;
 
 // ─── Helpers ───
@@ -245,9 +259,7 @@ async function preflightFromPrompt(
   if (decomposed.kind !== 'plan') {
     // No intent, an ambiguous intent or a blocked alias: there is no
     // work to hand to the picked agents.
-    return malformed(
-      'cannot infer required capabilities from prompt (no intent matched OR ambiguous intent)'
-    );
+    return { kind: 'unmappable', resolution, decomposed };
   }
 
   const lexical: PreflightLexicalTrace = {

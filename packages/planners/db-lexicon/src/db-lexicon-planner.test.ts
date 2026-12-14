@@ -493,6 +493,29 @@ describe('DbLexiconTransformerPlanner — agent assignment', () => {
     expect(trace?.selectedTemplate).toBe('workflow_sales_search_records_v1');
   });
 
+  it('Law 1: words that match no action get the same refusal with or without a pick', async () => {
+    const words = 'Who are you?' as NonEmpty;
+    const unpicked = (await planner.plan(
+      baseNormalRequest({ prompt: words }),
+      TEST_CONTEXT
+    )) as PlanRejection;
+    const unpickedTrace = planner.getLastTrace();
+    const picked = (await planner.plan(
+      baseNormalRequest({ prompt: words, selectedAgentIds: [SALES_AGENT_ID] }),
+      TEST_CONTEXT
+    )) as PlanRejection;
+
+    expect(unpicked.reason).toBe('unmappable_request');
+    expect(picked.reason).toBe('unmappable_request');
+    expect(picked.reasonDetail).toBe(unpicked.reasonDetail);
+
+    const trace = planner.getLastTrace();
+    expect(trace?.branch).toBe('preflight_preferred_agents');
+    expect(trace?.planOutcome).toBe(unpickedTrace?.planOutcome);
+    expect(trace?.rejectionReason).toBe('unmappable_request');
+    expect(trace?.operatorPreference?.selectedAgentIds).toEqual([SALES_AGENT_ID]);
+  });
+
   it('Law 4: an agent that is not registered is still refused as before', async () => {
     const result = await planner.plan(
       baseNormalRequest({

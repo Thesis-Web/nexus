@@ -141,6 +141,12 @@ export interface LexicalDecompositionBlocked {
   reasonDetail: string;
 }
 
+/** The outcomes in which the words name no single known action. */
+export type LexicalDecompositionUnmappable =
+  | LexicalDecompositionAmbiguous
+  | LexicalDecompositionNoIntent
+  | LexicalDecompositionBlocked;
+
 export type LexicalDecompositionResult =
   | LexicalDecompositionPlan
   | LexicalDecompositionAmbiguous

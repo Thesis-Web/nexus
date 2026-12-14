@@ -30,6 +30,7 @@ import {
   listAgents,
   listModels,
   listWorkspaces,
+  type WorkspaceCatalogItem,
   uploadFile,
   type CatalogItem,
 } from './api.js';
@@ -67,7 +68,7 @@ function App() {
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [agents, setAgents] = useState<CatalogItem[]>([]);
   const [models, setModels] = useState<CatalogItem[]>([]);
-  const [workspaces, setWorkspaces] = useState<CatalogItem[]>([]);
+  const [workspaces, setWorkspaces] = useState<WorkspaceCatalogItem[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [selectedAgent, setSelectedAgent] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
@@ -307,6 +308,8 @@ function App() {
         <div className="nx-topbar-controls">
           <select
             className="nx-select"
+            aria-label="Agent"
+            title="Agent: who does the work"
             value={selectedAgent}
             onChange={e => setSelectedAgent(e.target.value)}
           >
@@ -321,6 +324,8 @@ function App() {
           </select>
           <select
             className="nx-select"
+            aria-label="Model"
+            title="Model: which model answers, when a model is needed"
             value={selectedModel}
             onChange={e => setSelectedModel(e.target.value)}
           >
@@ -347,10 +352,12 @@ function App() {
               chat tier (nexus-chat-default) or any future workspace shape. */}
           <select
             className="nx-select"
+            aria-label="Workspace"
+            title="Workspace: governed actions, or chat"
             value={selectedWorkspace}
             onChange={e => setSelectedWorkspace(e.target.value)}
           >
-            <option value="">Auto (first-enabled)</option>
+            <option value="">Default workspace</option>
             {workspaces
               .filter(w => w.selectable)
               .map(w => (
@@ -379,6 +386,9 @@ function App() {
             events={runEvents.events}
             status={runEvents.status}
             planRejection={planRejection}
+            chatWorkspaces={workspaces
+              .filter(w => w.selectable && w.entryMode === 'free_chat')
+              .map(w => w.name)}
           />
 
           {/* CLAUDE-CODE-FIX-SSE-AND-PLAN-REVIEW BUG-1: surface errors that

@@ -24,6 +24,8 @@ interface RunDisplayProps {
   events: RunEvent[];
   status: { status: string; eventTypes: string[] } | null;
   planRejection?: { reason: string; reasonDetail: string } | null;
+  /** Chat workspaces this person can send to; named on the planner's refusal card. */
+  chatWorkspaces?: readonly string[];
 }
 
 interface ApprovalPrompt {
@@ -33,7 +35,13 @@ interface ApprovalPrompt {
   runId: string;
 }
 
-export function RunDisplay({ runId, events, status, planRejection }: RunDisplayProps) {
+export function RunDisplay({
+  runId,
+  events,
+  status,
+  planRejection,
+  chatWorkspaces = [],
+}: RunDisplayProps) {
   const [approvalStates, setApprovalStates] = useState<
     Record<string, 'pending' | 'approved' | 'denied'>
   >({});
@@ -243,6 +251,7 @@ export function RunDisplay({ runId, events, status, planRejection }: RunDisplayP
             sourceRunId={runId}
             reason={failure.code}
             reasonDetail={failure.message ?? ''}
+            chatWorkspaces={chatWorkspaces}
             onResolved={() => {
               // The originating run is now closed (or being closed); the
               // SSE-driven timeline will pick up the terminal event and

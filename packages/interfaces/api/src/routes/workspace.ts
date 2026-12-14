@@ -1563,7 +1563,9 @@ export function registerWorkspaceRoutes(app: Express, deps: Partial<WorkspaceRou
       return;
     }
     try {
-      const items: CatalogItem[] = deps.workspaceSockets
+      const items: (CatalogItem & {
+        entryMode: WorkspaceManifestRecord['entryMode'];
+      })[] = deps.workspaceSockets
         .filter(ws => ws.enabled)
         .map(ws => ({
           id: ws.workspaceSocketId,
@@ -1571,6 +1573,8 @@ export function registerWorkspaceRoutes(app: Express, deps: Partial<WorkspaceRou
           description: `${ws.workspaceType} · entryMode: ${ws.entryMode}`,
           visible: true,
           selectable: true,
+          // Typed, so the page need not read it out of the description.
+          entryMode: ws.entryMode,
         }));
       res.json({ ok: true, data: items });
     } catch (err) {

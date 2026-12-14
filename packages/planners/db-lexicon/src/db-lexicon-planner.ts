@@ -51,7 +51,10 @@ import {
   type PlanAssemblyDeps,
 } from '@nexus/orch-ref';
 import { createHash } from 'node:crypto';
-import { decomposeLexically } from './internal/lexical-decomposition.js';
+import {
+  decomposeLexically,
+  type LexicalDecompositionUnmappable,
+} from './internal/lexical-decomposition.js';
 import { resolveLexical } from './internal/lexical-resolver.js';
 import { runPreflight, type PreflightLexicalTrace } from './internal/preflight.js';
 import type { LexiconTablesV1 } from './internal/types.js';
@@ -174,6 +177,14 @@ export class DbLexiconTransformerPlanner
         case 'reject_malformed':
           this.lastTrace = this.buildPreflightMalformedTrace(reqNM, pre.rejection);
           return pre.rejection;
+        case 'unmappable':
+          // Only a normal-tier request carries the prompt that was decomposed.
+          return this.rejectUnmappable(
+            reqNM as NormalPlannerRequest,
+            pre.resolution,
+            pre.decomposed,
+            'preflight_preferred_agents'
+          );
         case 'reject_from_assembly':
           this.lastTrace = this.buildPreflightAssemblyRejectTrace(reqNM, pre.rejection);
           return pre.rejection;
@@ -193,6 +204,42 @@ export class DbLexiconTransformerPlanner
     );
     this.lastTrace = this.buildMalformedRequestTrace(reqNM, malformed);
     return malformed;
+  }
+
+  /**
+   * The words name no single action this workspace knows. One refusal
+   * and one trace for both branches that decompose a prompt, so the same
+   * words read the same with or without a picked agent
+   * (AMEND-nexus-planner-agent-assignment-v0-1-0 Law 1). Only the trace's
+   * branch and the operator's picks differ.
+   */
+  private rejectUnmappable(
+    request: NormalPlannerRequest,
+    resolution: ReturnType<typeof resolveLexical>,
+    decomposed: LexicalDecompositionUnmappable,
+    branch: 'lexical_decomposition' | 'preflight_preferred_agents'
+  ): PlanRejection {
+    const rejection = reject(
+      'unmappable_request',
+      decomposed.kind === 'ambiguous'
+        ? `ambiguous_intent: ${decomposed.reasonDetail}`
+        : decomposed.reasonDetail
+    );
+    const trace =
+      decomposed.kind === 'ambiguous'
+        ? this.buildLexicalTraceAmbiguous(request, resolution, decomposed, rejection)
+        : decomposed.kind === 'no_intent'
+          ? this.buildLexicalTraceNoIntent(request, resolution, decomposed, rejection)
+          : this.buildLexicalTraceBlocked(request, resolution, rejection);
+    if (branch === 'preflight_preferred_agents') {
+      trace.branch = branch;
+      trace.operatorPreference = {
+        selectedAgentIds: [...request.selectedAgentIds],
+        preferredEndpointId: request.preferredEndpointId,
+      };
+    }
+    this.lastTrace = trace;
+    return rejection;
   }
 
   getLastTrace(): PlannerPlanTrace | null {
@@ -549,24 +596,10 @@ export class DbLexiconTransformerPlanner
         );
         return result;
       }
-      case 'ambiguous': {
-        const rejection = reject(
-          'unmappable_request',
-          `ambiguous_intent: ${decomposed.reasonDetail}`
-        );
-        this.lastTrace = this.buildLexicalTraceAmbiguous(
-          request,
-          resolution,
-          decomposed,
-          rejection
-        );
-        return rejection;
-      }
-      case 'no_intent': {
-        const rejection = reject('unmappable_request', decomposed.reasonDetail);
-        this.lastTrace = this.buildLexicalTraceNoIntent(request, resolution, decomposed, rejection);
-        return rejection;
-      }
+      case 'ambiguous':
+      case 'no_intent':
+      case 'blocked':
+        return this.rejectUnmappable(request, resolution, decomposed, 'lexical_decomposition');
       case 'no_agent': {
         const rejection = reject('no_capable_agent', decomposed.reasonDetail);
         // Also stash a checkback payload from Branch 4's no-agent
@@ -581,11 +614,6 @@ export class DbLexiconTransformerPlanner
           alternativesByCapability: {},
         };
         this.lastTrace = this.buildLexicalTraceNoAgent(request, resolution, decomposed, rejection);
-        return rejection;
-      }
-      case 'blocked': {
-        const rejection = reject('unmappable_request', decomposed.reasonDetail);
-        this.lastTrace = this.buildLexicalTraceBlocked(request, resolution, rejection);
         return rejection;
       }
     }

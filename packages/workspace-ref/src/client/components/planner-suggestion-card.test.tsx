@@ -30,6 +30,42 @@ afterEach(() => {
 
 const SOURCE_RUN_ID = '00000000-0000-4000-8000-0000000000d1';
 
+describe('PlannerSuggestionCard — plain words for words that match no action', () => {
+  const card = (props: { reason: string; chatWorkspaces?: string[] }): void => {
+    render(
+      <PlannerSuggestionCard
+        sourceRunId={SOURCE_RUN_ID}
+        reason={props.reason}
+        reasonDetail="no intent matched (resolved tokens: verbs=[], targets=[], operands=[])"
+        chatWorkspaces={props.chatWorkspaces ?? []}
+        onResolved={vi.fn()}
+      />
+    );
+  };
+
+  it('says this workspace runs actions and names the chat workspace to use instead', () => {
+    card({ reason: 'unmappable_request', chatWorkspaces: ['nexus-chat-default'] });
+    const help = screen.getByTestId('planner-suggestion-help');
+    expect(help.textContent).toContain('This workspace runs governed actions');
+    expect(help.textContent).toContain('did not find an action it knows');
+    expect(help.textContent).toContain('nexus-chat-default');
+    expect(help.textContent).toContain('Workspace list');
+  });
+
+  it('does not point at a chat workspace when none is set up', () => {
+    card({ reason: 'unmappable_request' });
+    const help = screen.getByTestId('planner-suggestion-help');
+    expect(help.textContent).toContain('did not find an action it knows');
+    expect(help.textContent).not.toContain('chat workspace');
+  });
+
+  it('adds nothing for other reasons, and no new button for any', () => {
+    card({ reason: 'no_capable_agent', chatWorkspaces: ['nexus-chat-default'] });
+    expect(screen.queryByTestId('planner-suggestion-help')).toBeNull();
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+  });
+});
+
 describe('PlannerSuggestionCard — render', () => {
   it('renders the "Orch suggests" framing with reason + reasonDetail and a single Cancel Run button', () => {
     render(

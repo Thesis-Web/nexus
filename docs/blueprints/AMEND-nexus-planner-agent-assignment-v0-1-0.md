@@ -36,7 +36,7 @@ So the module that reaches the database was built and is called on both paths; o
 
 **Law 5 — The trace says what was matched.** A Branch 3 trace carries the lexical matches, the intent and the template, as a Branch 4 trace does.
 
-Unchanged: explicit `requiredCapabilities` with picked agents and no sub-tasks (API and metadata tier) still takes `planStandard`; a prompt that matches no intent with an agent picked is still refused here (item 5 of the friction log covers plain words); the user's own systems are still enforced at the mint and at the gates, not by the planner.
+Unchanged: explicit `requiredCapabilities` with picked agents and no sub-tasks (API and metadata tier) still takes `planStandard`; a prompt that matches no intent is refused, and by Law 1 it is now the same refusal with or without a picked agent (`unmappable_request` with the resolved tokens; before, a pick turned it into `malformed_request: cannot infer required capabilities`); the user's own systems are still enforced at the mint and at the gates, not by the planner.
 
 ## §3. Contract
 
@@ -69,7 +69,7 @@ Unit suite 141 files / 1796 tests; typecheck clean; planner integration 6 of 6. 
 
 ## §6. Out of scope
 
-- Words that match no intent (item 5).
+- Routing words that match no intent to chat. `AMEND-nexus-planner-chat-tier-v0-2-0.md` §8.A 8.7 forbids it permanently: "workspace.entryMode is the signed source of truth. No prompt-content sniffing." The refusal card now says, in plain words, that this workspace runs actions and names the chat workspace to pick; it adds no control (owner ruling 2026-05-23: Cancel Run is the card's only affordance).
 - An unresolved target (`system: 'unknown'` fallback in `synthesizeNxsActionTemplate`): unchanged; it is refused downstream.
 - Agents for the mail system: none is seeded; with Law 2 the planner now refuses at plan time and says no agent may touch `mailpit-local`, instead of handing the mail to the sales agent.
 

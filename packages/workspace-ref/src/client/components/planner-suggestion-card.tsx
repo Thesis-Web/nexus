@@ -52,6 +52,13 @@ export interface PlannerSuggestionCardProps {
   reason: string;
   /** Free-prose detail from the planner_infeasible event detail. */
   reasonDetail: string;
+  /**
+   * Names of the chat workspaces this person can send to. When the words
+   * matched no action (`unmappable_request`) the card says where a
+   * question belongs. It names the place and adds no control: the person
+   * picks the workspace and sends again from the prompt panel.
+   */
+  chatWorkspaces?: readonly string[];
   /** Called after the originating run is closed. The parent re-renders
    *  without the card. Passes null because no new runId is created. */
   onResolved: (newRunId: null) => void;
@@ -67,6 +74,7 @@ export function PlannerSuggestionCard({
   sourceRunId,
   reason,
   reasonDetail,
+  chatWorkspaces = [],
   onResolved,
 }: PlannerSuggestionCardProps) {
   const [submitting, setSubmitting] = useState(false);
@@ -99,6 +107,17 @@ export function PlannerSuggestionCard({
       </div>
       <div className="nx-planner-suggestion-reason">{reason || 'planner_infeasible'}</div>
       {reasonDetail && <div className="nx-planner-suggestion-detail">{reasonDetail}</div>}
+      {reason === 'unmappable_request' && (
+        <div className="nx-planner-suggestion-help" data-testid="planner-suggestion-help">
+          This workspace runs governed actions on your systems, and it did not find an action it
+          knows in your words. Name what to do and to what, for example &quot;search sales
+          records&quot;.
+          {chatWorkspaces.length > 0 &&
+            ` For a question or a conversation, pick a chat workspace (${chatWorkspaces.join(
+              ', '
+            )}) in the Workspace list and send again.`}
+        </div>
+      )}
 
       <div className="nx-planner-suggestion-actions">
         <button

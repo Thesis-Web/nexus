@@ -159,7 +159,12 @@ export async function listConnectors(): Promise<ApiResponse<CatalogItem[]>> {
 // Mirrors listAgents / listModels exactly. Server route returns only
 // enabled workspaces; UI defaults to "" (Auto = server falls back to
 // first-enabled, preserving current behavior).
-export async function listWorkspaces(): Promise<ApiResponse<CatalogItem[]>> {
+/** A workspace the person may send to, and whether it chats or runs actions. */
+export interface WorkspaceCatalogItem extends CatalogItem {
+  entryMode?: 'governed_only' | 'free_chat';
+}
+
+export async function listWorkspaces(): Promise<ApiResponse<WorkspaceCatalogItem[]>> {
   return apiFetch('/workspace/catalogs/workspaces');
 }
 
