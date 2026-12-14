@@ -6,6 +6,12 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { ClassificationGate } from '../gates/02-classification.gate.js';
+import { VerbNormalizer } from '../classification/verb-normalizer.js';
+import { LexicalVerbResolver } from '../classification/lexical-verb-resolver.js';
+import { TargetNormalizer } from '../classification/target-normalizer.js';
+import { DataClassifier } from '../classification/data-classifier.js';
+import { RiskClassifier } from '../classification/risk-classifier.js';
+import { CapabilityRegistry } from '../classification/capability-registry.js';
 import {
   DENIAL_CODE,
   ACTION_VERB,
@@ -373,4 +379,69 @@ it('Phase 5 — does NOT emit any gate_02 event when no runLedger is wired (back
   expect(result.decision.outcome).toBe('deny');
   expect(result.decision.denialCode).toBe(DENIAL_CODE.OCT_UNASSIGNED);
   // The decision shape is unchanged from the prior test of the same path.
+});
+
+// ── Wire test: real classifiers, no mocks ──────────────────────────────────
+//
+// Every test above mocks the four collaborators, so none of them can see a
+// verb that the normalizer accepts and the capability resolver does not.
+// These cases build Gate 02 exactly as scripts/nexus-main.ts does and feed
+// it the actions the db-lexicon planner emits for its `nxs` nodes. Spec
+// §13.3 (Gate 02) + §13.9.1 (resolveCapability, v1.4.12 additions).
+describe('Gate 02 — real classifiers resolve the v1.4.12 verb taxonomy', () => {
+  function makeRealGate(): ClassificationGate {
+    return new ClassificationGate(
+      new VerbNormalizer(LexicalVerbResolver.loadFromFixture(process.cwd())),
+      new TargetNormalizer(),
+      new DataClassifier(),
+      new RiskClassifier(new CapabilityRegistry())
+    );
+  }
+
+  const cases: ReadonlyArray<
+    readonly [verb: string, scope: string, externalFacing: boolean, capability: string]
+  > = [
+    ['search', 'collection', false, 'search:data'],
+    ['query', 'single', false, 'query:data'],
+    ['write', 'single', false, 'write:record:internal'],
+    ['write', 'single', true, 'write:record:external'],
+    ['synthesize', 'single', false, 'synthesize:content'],
+    ['transmit', 'single', true, 'transmit:data'],
+  ];
+
+  it.each(cases)(
+    'verb %s (scope %s, external %s) passes with capability %s',
+    async (verb, scope, externalFacing, capability) => {
+      const action = makeAction(
+        verb,
+        JSON.stringify({
+          system: 'stub',
+          resourceType: 'record',
+          resourceScope: scope,
+          environment: 'ACTOR_ENVIRONMENT',
+          externalFacing,
+        })
+      );
+      const result = await makeRealGate().evaluate(action, makeCtx(), []);
+      expect(result.decision.denialCode).toBeNull();
+      expect(result.decision.outcome).toBe('pass');
+      expect(result.actionMutations?.resolvedCapability).toBe(capability);
+    }
+  );
+
+  it('the sales-search action the planner emits is classified, not denied', async () => {
+    const action = makeAction(
+      'search',
+      JSON.stringify({
+        system: 'sales-finance',
+        resourceType: 'sales_record',
+        resourceScope: 'collection',
+      })
+    );
+    const result = await makeRealGate().evaluate(action, makeCtx(), []);
+    expect(result.decision.denialCode).toBeNull();
+    expect(result.decision.outcome).toBe('pass');
+    expect(result.actionMutations?.resolvedCapability).toBe('search:data');
+    expect(result.actionMutations?.resolvedRiskTier).toBe('low');
+  });
 });

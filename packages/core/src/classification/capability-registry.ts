@@ -1,6 +1,6 @@
 /**
- * Capability registry — spec §10.4 Capability Taxonomy v0.1.0
- * resolveCapability — spec §13.9.1
+ * Capability registry — spec §12.4 Capability Taxonomy v1.0.0
+ * resolveCapability — spec §13.9.1 (incl. v1.4.12 additions)
  */
 import {
   CAPABILITY_IDS,
@@ -155,6 +155,49 @@ const CAPABILITY_TABLE: CapabilityEntry[] = [
     externalFacing: false,
     resourceScope: 'single',
   },
+  // ── v1.4.12 expanded verb taxonomy (spec §12.4, last six table rows) ──
+  {
+    capabilityId: CAPABILITY_IDS.WRITE_RECORD_INTERNAL,
+    verb: ACTION_VERB.WRITE,
+    defaultRiskTier: RISK_TIER.MEDIUM,
+    externalFacing: false,
+    resourceScope: 'single',
+  },
+  {
+    capabilityId: CAPABILITY_IDS.WRITE_RECORD_EXTERNAL,
+    verb: ACTION_VERB.WRITE,
+    defaultRiskTier: RISK_TIER.HIGH,
+    externalFacing: true,
+    resourceScope: 'single',
+  },
+  {
+    capabilityId: CAPABILITY_IDS.QUERY_DATA,
+    verb: ACTION_VERB.QUERY,
+    defaultRiskTier: RISK_TIER.LOW,
+    externalFacing: false,
+    resourceScope: 'single',
+  },
+  {
+    capabilityId: CAPABILITY_IDS.SEARCH_DATA,
+    verb: ACTION_VERB.SEARCH,
+    defaultRiskTier: RISK_TIER.LOW,
+    externalFacing: false,
+    resourceScope: 'collection',
+  },
+  {
+    capabilityId: CAPABILITY_IDS.SYNTHESIZE_CONTENT,
+    verb: ACTION_VERB.SYNTHESIZE,
+    defaultRiskTier: RISK_TIER.MEDIUM,
+    externalFacing: false,
+    resourceScope: 'single',
+  },
+  {
+    capabilityId: CAPABILITY_IDS.TRANSMIT_DATA,
+    verb: ACTION_VERB.TRANSMIT,
+    defaultRiskTier: RISK_TIER.HIGH,
+    externalFacing: true,
+    resourceScope: 'single',
+  },
 ];
 
 const BY_ID = new Map<string, CapabilityEntry>(CAPABILITY_TABLE.map(e => [e.capabilityId, e]));
@@ -210,5 +253,14 @@ export function resolveCapability(
     }
     return CAPABILITY_IDS.EXECUTE_QUERY;
   }
+  // v1.4.12 additions (spec §13.9.1). The verb normalizer has accepted
+  // these five verbs since the taxonomy was expanded; without a branch
+  // here Gate 02 denied every such action as `unresolvable_capability`.
+  if (verb === ACTION_VERB.WRITE)
+    return isExt ? CAPABILITY_IDS.WRITE_RECORD_EXTERNAL : CAPABILITY_IDS.WRITE_RECORD_INTERNAL;
+  if (verb === ACTION_VERB.QUERY) return CAPABILITY_IDS.QUERY_DATA;
+  if (verb === ACTION_VERB.SEARCH) return CAPABILITY_IDS.SEARCH_DATA;
+  if (verb === ACTION_VERB.SYNTHESIZE) return CAPABILITY_IDS.SYNTHESIZE_CONTENT;
+  if (verb === ACTION_VERB.TRANSMIT) return CAPABILITY_IDS.TRANSMIT_DATA;
   return null;
 }
