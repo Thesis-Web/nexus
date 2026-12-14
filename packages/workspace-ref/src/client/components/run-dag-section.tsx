@@ -21,6 +21,7 @@
 
 import type { RunDagNode, RunDagState, DagNodeStatus, DagNodeType } from './run-stage-reducer.js';
 import { formatStageOffset } from './run-stage-reducer.js';
+import { shortId as shortIdOf } from '../short-id.js';
 
 interface RunDagSectionProps {
   dag: RunDagState;
@@ -51,8 +52,7 @@ const NODE_TYPE_HINT: Record<DagNodeType, string> = {
 };
 
 function shortId(value: string | null | undefined): string {
-  if (!value) return '—';
-  return value.length > 8 ? `${value.slice(0, 8)}…` : value;
+  return value ? shortIdOf(value) : '—';
 }
 
 export function RunDagSection({ dag, runStartedAt }: RunDagSectionProps) {

@@ -77,7 +77,7 @@ interface RunSummary {
   lastEventType: string;
   /** 'open' until a run_closed event arrives; 'completed'/'denied'/'cancelled'
    *  derive from the close detail when present. */
-  status: 'open' | 'completed' | 'denied' | 'cancelled' | 'error';
+  status: 'open' | 'waiting_on_user' | 'completed' | 'denied' | 'cancelled' | 'error';
 }
 
 /**
@@ -85,7 +85,8 @@ interface RunSummary {
  * sort newest-first by lastTimestamp. The ledger is append-only so the
  * order of arrival within a runId is also chronological.
  */
-function summarizeRuns(entries: RunLedgerEntry[]): RunSummary[] {
+export function summarizeRuns(entries: RunLedgerEntry[]): RunSummary[] {
+  const waiting = new Map<string, WaitingState>();
   const byRun = new Map<string, RunSummary>();
   for (const e of entries) {
     const existing = byRun.get(e.runId);
@@ -109,27 +110,70 @@ function summarizeRuns(entries: RunLedgerEntry[]): RunSummary[] {
       }
       existing.status = deriveStatus(existing.status, e);
     }
+    trackWaiting(waiting, e);
+  }
+  // Hard Law 4: Orch may not deny a run. A run the planner could not plan,
+  // or one with a model-tier review pending, is open and waiting on the
+  // person until a terminal event says otherwise.
+  for (const summary of byRun.values()) {
+    const state = waiting.get(summary.runId);
+    if (state && !state.terminal && (state.plannerCouldNotPlan || state.reviewPending)) {
+      summary.status = 'waiting_on_user';
+    }
   }
   const summaries = Array.from(byRun.values());
   summaries.sort((a, b) => (b.lastTimestamp < a.lastTimestamp ? -1 : 1));
   return summaries;
 }
 
+interface WaitingState {
+  terminal: boolean;
+  plannerCouldNotPlan: boolean;
+  reviewPending: boolean;
+}
+
+function trackWaiting(waiting: Map<string, WaitingState>, entry: RunLedgerEntry): void {
+  let state = waiting.get(entry.runId);
+  if (!state) {
+    state = { terminal: false, plannerCouldNotPlan: false, reviewPending: false };
+    waiting.set(entry.runId, state);
+  }
+  switch (entry.eventType) {
+    case 'run_closed':
+    case 'user_cancelled_run':
+      state.terminal = true;
+      break;
+    case 'planner_infeasible':
+      state.plannerCouldNotPlan = true;
+      break;
+    case 'plan_checkback_required':
+      state.reviewPending = true;
+      break;
+    case 'plan_checkback_resolved':
+      state.reviewPending = false;
+      break;
+    default:
+      break;
+  }
+}
+
 function deriveStatus(prior: RunSummary['status'], entry: RunLedgerEntry): RunSummary['status'] {
   // user_cancelled_run is an explicit terminal state (HL#4 canonical name;
   // the legacy `run_cancelled` alias was removed 2026-05-23).
   if (entry.eventType === 'user_cancelled_run') return 'cancelled';
-  // planner_infeasible / node_failed / dag_step_error are non-terminal
-  // denial signals (HL#4 canonical names; legacy aliases plan_rejected /
-  // dag_failed were removed 2026-05-23). We keep them as 'denied' until
-  // run_closed clarifies the cause.
-  if (
-    entry.eventType === 'planner_infeasible' ||
-    entry.eventType === 'node_failed' ||
-    entry.eventType === 'dag_step_error'
-  ) {
-    return 'denied';
+  // Non-terminal signals (HL#4 canonical names; legacy aliases
+  // plan_rejected / dag_failed were removed 2026-05-23). A refusal and a
+  // failure are different things: `node_failed` carries the typed
+  // `governanceDenied` flag when a gate or the wall refused the node; a
+  // node that failed for any other reason (a connector error, a timeout)
+  // is an error. run_closed may still clarify the cause.
+  const detailOf = (entry.detail ?? {}) as Record<string, unknown>;
+  if (entry.eventType === 'planner_infeasible') return 'denied';
+  if (entry.eventType === 'node_failed') {
+    if (detailOf['governanceDenied'] === true) return 'denied';
+    return prior === 'denied' ? prior : 'error';
   }
+  if (entry.eventType === 'dag_step_error') return prior === 'open' ? 'error' : prior;
   if (entry.eventType !== 'run_closed') return prior;
   // run_closed: prefer detail.closeReason / detail.reason for the final state.
   const detail = (entry.detail ?? {}) as Record<string, unknown>;

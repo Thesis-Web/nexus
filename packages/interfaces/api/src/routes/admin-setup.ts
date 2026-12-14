@@ -870,7 +870,7 @@ async function composeModesPolicyOctSurface(
   };
 }
 
-function composeObservabilitySurface(deps: AdminSetupRouteDeps): DashboardSurfaceStatus {
+export function composeObservabilitySurface(deps: AdminSetupRouteDeps): DashboardSurfaceStatus {
   const blockers: string[] = [];
   const evidence: DashboardEvidenceEntry[] = [
     fileEvidence('Evidence ledger', 'nexus.ledger.jsonl'),
@@ -880,18 +880,18 @@ function composeObservabilitySurface(deps: AdminSetupRouteDeps): DashboardSurfac
   if (!deps.runLedgerWriter) {
     blockers.push('Run ledger writer not wired into admin-setup deps');
   }
-  // Honest pending-projection: no browser-callable JWT route exists for
-  // run-ledger / evidence — those routes are admin-bearer (legacy admin auth).
-  blockers.push(
-    'No browser-callable JWT route for run-ledger / evidence stream; existing /run-ledger and /ledger routes are admin-bearer only (server-side use)'
-  );
-  const state: DashboardReadinessState = 'partial';
+  // The browser-callable routes exist: /workspace/admin/ledger/* in
+  // admin-ledger.ts (admin JWT + elevated session), which the Ledgers &
+  // Trails panel reads. This surface used to report them as missing after
+  // they were built.
+  const state: DashboardReadinessState = blockers.length === 0 ? 'ready' : 'partial';
   return {
     surfaceId: 'observability',
     title: 'Observability (Ledgers & Trail)',
     category: 'observability',
     state,
     sourcePaths: [
+      'packages/interfaces/api/src/routes/admin-ledger.ts',
       'packages/interfaces/api/src/routes/run-ledger.ts',
       'packages/interfaces/api/src/routes/ledger.ts',
       'packages/interfaces/api/src/routes/nvg.ts',

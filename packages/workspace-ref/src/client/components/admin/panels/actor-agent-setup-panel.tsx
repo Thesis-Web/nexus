@@ -24,6 +24,7 @@ import {
 } from '../../../admin-writer-api.js';
 import { isPersonActor, systemOptionsFromConnectors } from './people-access-model.js';
 import type { AdminCatalog, AdminCatalogActorEntry } from '../../../admin-catalog-api.js';
+import { shortId } from '../../../short-id.js';
 
 interface Props {
   data?: DashboardSurfaceStatus;
@@ -44,7 +45,7 @@ const COLUMNS: readonly ManifestTableColumn<AdminCatalogActorEntry>[] = [
   {
     key: 'principalId',
     label: 'registered by',
-    render: v => (typeof v === 'string' ? v.slice(0, 8) + '…' : '—'),
+    render: v => (typeof v === 'string' ? shortId(v) : '—'),
   },
   { key: 'octLevel', label: 'OCT' },
   { key: 'riskCeiling', label: 'risk' },

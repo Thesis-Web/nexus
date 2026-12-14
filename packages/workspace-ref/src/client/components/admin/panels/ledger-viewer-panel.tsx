@@ -33,6 +33,7 @@ import {
   type AdminTrailEntry,
 } from '../../../admin-ledger-api.js';
 import { computeRunTimeline } from '../../run-stage-reducer.js';
+import { isOpaqueId, shortId } from '../../../short-id.js';
 import type { RunEvent } from '../../../hooks/use-run-events.js';
 import { RunDagSection } from '../../run-dag-section.js';
 
@@ -45,14 +46,12 @@ interface Props {
 
 // ── Small renderers ────────────────────────────────────────────────────────
 
-const SHORT_ID_LEN = 8;
-
 /** Truncate long IDs / digests to 8 chars + ellipsis. Click to copy full. */
 function ShortId({ value, label }: { value: string | null; label?: string }) {
   if (value === null || value === undefined || value === '') {
     return <span className="nx-ledger-empty">(empty)</span>;
   }
-  const short = value.length > SHORT_ID_LEN + 1 ? `${value.slice(0, SHORT_ID_LEN)}…` : value;
+  const short = shortId(value);
   const onCopy = () => {
     void navigator.clipboard?.writeText(value).catch(() => {});
   };
@@ -149,15 +148,10 @@ function formatValue(key: string, value: unknown): string {
   }
 }
 
-function isLongId(value: string): boolean {
-  // UUID-shaped or hex digest — 16+ chars and no spaces.
-  return value.length >= 16 && !/\s/.test(value);
-}
-
 function DetailRow({ k, v }: { k: string; v: unknown }) {
   const formatted = formatValue(k, v);
   const isRedacted = formatted === '«redacted»';
-  const long = !isRedacted && isLongId(formatted);
+  const long = !isRedacted && isOpaqueId(formatted);
   return (
     <div className="nx-ledger-detail-row">
       <span className="nx-ledger-detail-key">{k}:</span>{' '}
@@ -177,8 +171,12 @@ function DetailRow({ k, v }: { k: string; v: unknown }) {
 
 // ── Status pill ────────────────────────────────────────────────────────────
 
-function StatusPill({ status }: { status: AdminLedgerRunSummary['status'] }) {
-  return <span className={`nx-ledger-status nx-ledger-status--${status}`}>{status}</span>;
+export function StatusPill({ status }: { status: AdminLedgerRunSummary['status'] }) {
+  return (
+    <span className={`nx-ledger-status nx-ledger-status--${status}`}>
+      {status.replace(/_/g, ' ')}
+    </span>
+  );
 }
 
 function eventClass(eventType: string): string {
@@ -413,7 +411,7 @@ function buildEventSummary(eventType: string, detail: Record<string, unknown>): 
     const ruleCount = detail['ruleCount'];
     const signers = detail['signers'];
     const idLabel =
-      typeof bundleId === 'string' && bundleId.length > 0 ? bundleId.slice(0, 8) + '…' : 'unknown';
+      typeof bundleId === 'string' && bundleId.length > 0 ? shortId(bundleId) : 'unknown';
     const versionLabel =
       typeof bundleVersion === 'string' && bundleVersion.length > 0 ? bundleVersion : '?';
     const rules = typeof ruleCount === 'number' ? ruleCount : 0;
@@ -540,7 +538,71 @@ function RunEventsPane({ events }: { events: readonly AdminLedgerEntry[] }) {
   );
 }
 
-function EvidencePane({
+// ── Why an action was allowed, refused or failed ────────────────────
+// The record holds every gate's decision and what the connector answered.
+// The viewer showed only the outcome and the hashes, so "why was this
+// refused" could not be answered on the screen (friction log F-19).
+
+interface EvidenceGateView {
+  gateId: string;
+  outcome: string;
+  denialCode: string | null;
+  reason: string | null;
+}
+
+const text = (value: unknown): string | null =>
+  typeof value === 'string' && value.length > 0 ? value : null;
+
+function gateViews(record: AdminEvidenceRecord): EvidenceGateView[] {
+  const decisions = record['gateDecisions'];
+  if (!Array.isArray(decisions)) return [];
+  return decisions.flatMap(decision => {
+    if (decision === null || typeof decision !== 'object') return [];
+    const d = decision as Record<string, unknown>;
+    const gateId = text(d['gateId']);
+    const outcome = text(d['outcome']);
+    if (gateId === null || outcome === null) return [];
+    return [{ gateId, outcome, denialCode: text(d['denialCode']), reason: text(d['reason']) }];
+  });
+}
+
+function EvidenceDecisions({ record }: { record: AdminEvidenceRecord }) {
+  const gates = gateViews(record);
+  const execution =
+    record['executionResult'] !== null && typeof record['executionResult'] === 'object'
+      ? (record['executionResult'] as Record<string, unknown>)
+      : null;
+  // The connector's raw error message stays in the record; the redacted
+  // summary is the field written for display.
+  const answered = execution
+    ? [text(execution['status']), text(execution['errorType']), text(execution['redactedSummary'])]
+        .filter((part): part is string => part !== null)
+        .join(' · ')
+    : '';
+  if (gates.length === 0 && answered === '') return null;
+  return (
+    <div className="nx-ledger-gates">
+      {gates.map(g => (
+        <div
+          key={g.gateId}
+          className={`nx-ledger-gate nx-ledger-gate--${g.outcome}`}
+          data-testid="evidence-gate"
+        >
+          <code>{g.gateId}</code> <strong>{g.outcome}</strong>
+          {g.denialCode !== null ? <span> · {g.denialCode}</span> : null}
+          {g.reason !== null && g.reason !== g.denialCode ? <span> · {g.reason}</span> : null}
+        </div>
+      ))}
+      {answered !== '' ? (
+        <div className="nx-ledger-gate" data-testid="evidence-execution">
+          <code>connector</code> {answered}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function EvidencePane({
   records,
   truncated,
 }: {
@@ -548,32 +610,17 @@ function EvidencePane({
   truncated: boolean;
 }) {
   if (records.length === 0) {
-    // CLAUDE-CODE-FIX-ROUTING-TRAIL-GAP §4 — explain WHY evidence is empty.
-    // Evidence is produced by Gate 07 (NXS pipeline) when an agent performs a
-    // governed action against a real connector / system target. In V1 there
-    // are no targeted systems wired and the workspace prompt path goes
-    // through NVG (model invocation), not NXS — so the evidence ledger is
-    // structurally empty for prompt runs. This is informational, not an error.
+    // Say why evidence is empty, and nothing about how this install is set
+    // up: the text here used to state a mode and a wiring that were no
+    // longer true of the install it was shown on.
     return (
-      <div className="nx-ledger-empty-state">
+      <div className="nx-ledger-empty-state" data-testid="evidence-empty">
         <h4>No evidence records for this run.</h4>
         <p>
-          Evidence is generated by the <strong>NXS pipeline</strong> (7-gate authority chain) when
-          agents perform governed actions on targeted systems. In the current configuration:
-        </p>
-        <ul>
-          <li>
-            <strong>NXS mode</strong> is <code>observe</code> (not enforcing) — no evidence records
-            are sealed even for actions that pass through the pipeline.
-          </li>
-          <li>No targeted systems or connectors are wired into agent dispatch.</li>
-          <li>
-            Workspace prompt runs route through <strong>NVG</strong> (model invocation) — a separate
-            trail. See the <em>Routing Trail</em> tab.
-          </li>
-        </ul>
-        <p className="nx-ledger-hint">
-          Evidence records will appear here once NXS governs real agent-to-system actions.
+          An evidence record is written by the <strong>NXS pipeline</strong> (the 7-gate authority
+          chain) each time an agent performs a governed action on a target system. A run that only
+          called a model performs none, so it has no evidence records; its trail is on the{' '}
+          <em>Routing Trail</em> tab.
         </p>
       </div>
     );
@@ -598,6 +645,7 @@ function EvidencePane({
               <DetailRow k="recordId" v={r.recordId} />
               <DetailRow k="actionId" v={r.actionId} />
               <DetailRow k="policyOutcome" v={r.policyOutcome} />
+              <EvidenceDecisions record={r} />
               <DetailRow k="recordHash" v={r.recordHash} />
               <DetailRow k="previousHash" v={r.previousHash} />
             </div>

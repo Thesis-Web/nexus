@@ -41,6 +41,7 @@
 // packages/orch-ref (workspace layer firewall — spec §"WHAT'S FORBIDDEN" #8).
 
 import type { RunEvent } from '../hooks/use-run-events.js';
+import { shortId as shortIdOf } from '../short-id.js';
 
 export type StageStatus = 'pending' | 'active' | 'complete' | 'denied' | 'error' | 'skipped';
 
@@ -340,8 +341,7 @@ const num = (v: unknown): number | null => (typeof v === 'number' ? v : null);
 
 function shortId(value: unknown): string {
   const s = str(value);
-  if (!s) return '';
-  return s.length > 8 ? s.slice(0, 8) + '…' : s;
+  return s ? shortIdOf(s) : '';
 }
 
 /** Split a "<code>: <message>" failureReason into its parts. */

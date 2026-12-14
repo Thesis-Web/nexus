@@ -18,7 +18,7 @@ export interface AdminLedgerRunSummary {
   firstTimestamp: string;
   lastTimestamp: string;
   lastEventType: string;
-  status: 'open' | 'completed' | 'denied' | 'cancelled' | 'error';
+  status: 'open' | 'waiting_on_user' | 'completed' | 'denied' | 'cancelled' | 'error';
 }
 
 export interface AdminLedgerRunListData {

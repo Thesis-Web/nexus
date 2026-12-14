@@ -1273,6 +1273,20 @@
   background: #2a2616;
   color: #f0d09c;
 }
+.nx-ledger-status--waiting_on_user {
+  background: #33290f;
+  color: #f0c060;
+}
+.nx-ledger-gates {
+  margin: 4px 0;
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+}
+.nx-ledger-gate--deny,
+.nx-ledger-gate--error {
+  color: #f0a0a0;
+}
 
 /* ── tabs ─────────────────────────────────────────────────────────────── */
 .nx-ledger-tabs {

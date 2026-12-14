@@ -18,6 +18,7 @@ import { RunCheckbackCard } from './run-checkback-card.js';
 import { PlanCheckbackModal } from './plan-checkback-modal.js';
 import { PlannerSuggestionCard } from './planner-suggestion-card.js';
 import { computeRunTimeline, type RunTimelineState } from './run-stage-reducer.js';
+import { shortId } from '../short-id.js';
 
 interface RunDisplayProps {
   runId: string | null;
@@ -279,7 +280,7 @@ export function RunDisplay({
               <span
                 style={{ marginLeft: 'auto', fontFamily: 'var(--nx-font-mono)', fontSize: '11px' }}
               >
-                {runId.slice(0, 8)}…
+                {shortId(runId)}
               </span>
             </div>
             <div className="nx-agent-card-body">{finalResponse}</div>
