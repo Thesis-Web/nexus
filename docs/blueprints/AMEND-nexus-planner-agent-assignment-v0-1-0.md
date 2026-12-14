@@ -1,6 +1,6 @@
 # AMEND-nexus-planner-agent-assignment — v0.1.0
 
-**Status:** DRAFT, being implemented on branch `fix/setup-friction-20261214`; pending owner ratification. Owner direction 2026-12-14, on picking an agent in the workspace: "from the user panel you fucked that all up, I had it working, then you screwed it ... build it CORRECT AND COMPLETE and then you only have to do it once."
+**Status:** IMPLEMENTED on branch `fix/setup-friction-20261214` (commit `a8d3d90`), walked live 2026-12-14; pending owner ratification. Owner direction 2026-12-14, on picking an agent in the workspace: "from the user panel you fucked that all up, I had it working, then you screwed it ... build it CORRECT AND COMPLETE and then you only have to do it once." **The planner defects are fixed; rows still do not come back, for a reason outside this amendment (§7).**
 
 **Amends:** `AMEND-nexus-planner-db-lexicon-v0-2-1.md` §3.3.3 (Branch 3) and §3.3.4 Layer D (agent assignment); contract `AgentCapabilityEntry`.
 
@@ -50,23 +50,38 @@ export interface AgentCapabilityEntry {
 
 Required, not optional: an entry that does not say which systems an agent may touch is not a complete entry.
 
-## §4. Runtime
+## §4. Runtime (as built)
 
 1. `scripts/ref-agent-registry-reader.ts` projects `Actor.allowedSystems`.
-2. `lexical-decomposition.ts`: `decomposeLexically(…, { preferredAgentIds })`; `expandTemplate` applies Laws 2 and 3, and with preferred agents keeps both lists per node: picked candidates (used) and all eligible (offered on refusal). The `no_agent` result names, per missing node, capability, system and eligible agents.
-3. `preflight.ts` (Branch 3, prompt given, no explicit capabilities): picked agents are looked up, the decomposition is run for them, and its sub-tasks go to `planFromSubTasks`, the same assembly Branch 4 uses. `inferRequiredCapabilities` is removed.
+2. `lexical-decomposition.ts`: `decomposeLexically(…, { preferredAgentIds })`. `expandTemplate` applies Laws 2 and 3 and keeps two lists per node: `eligibleByNodeKey` (everyone who could take it) and `agentsByNodeKey` (those among the picks, or all when there are no picks). The `no_agent` result carries `unassignedNodes`: per node the capability, the system and the eligible agents.
+3. `preflight.ts` (Branch 3): picked agents are looked up first. With a prompt and no explicit capabilities, the decomposition runs for the picks and its sub-tasks go to `planFromSubTasks`, the assembly Branch 4 uses. `inferRequiredCapabilities` is removed. Explicit capabilities keep `planStandard`.
 4. `db-lexicon-planner.ts`: the Branch 3 trace takes the decomposition's fields (Law 5).
 
 ## §5. Tests (written before the code they cover)
 
 | File | Proves |
 |---|---|
-| `packages/planners/db-lexicon/src/db-lexicon-planner.test.ts` | Law 1: sales agent picked + sales search → one `nxs_dispatch` node on `sales-finance` by that agent; warehouse agent picked + adjust prompt → the 3-node DAG. Law 2: no agent picked, a capable agent of another system listed first → the system's agent is chosen. Law 3: the compute node stays with the warehouse agent. Law 4: warehouse agent picked for a sales search → rejected, sales agent recommended, system named. Law 5: trace fields. |
-| `scripts/ref-agent-registry-reader.test.ts` | `allowedSystems` projected |
-| `tests/e2e/16-agent-assignment.e2e.test.ts` | Against a booted Nexus: a ladder user picks the sales agent and the run reaches the connector (an NXS decision is on record for the run); with no agent picked the same; with the wrong agent picked the run is refused with a recommendation |
+| `packages/planners/db-lexicon/src/db-lexicon-planner.test.ts` (33, 8 new; 7 seen red) | Laws 1 to 5 as listed in the draft; an unregistered pick is still refused |
+| `scripts/ref-agent-registry-reader.test.ts` (2) | `allowedSystems` projected; a person is never offered as an agent. Written after the two-line projection, not before. |
+| `tests/e2e/16-agent-assignment.e2e.test.ts` (3) | Booted Nexus, senior analyst: sales agent picked → trace names the template, NXS action `search` on `sales-finance`, policy `allow`, no model result; no pick → the sales agent, no `delegation_empty_intersection`; warehouse agent picked → `planner_infeasible`, "search:data on sales-finance", the sales agent offered, nothing dispatched |
+
+Unit suite 141 files / 1796 tests; typecheck clean; planner integration 6 of 6. End-to-end files 01, 11, 12, 13 rerun: no failure that the 05-22 baseline or the known mail and slow-model cases do not already have.
 
 ## §6. Out of scope
 
 - Words that match no intent (item 5).
 - An unresolved target (`system: 'unknown'` fallback in `synthesizeNxsActionTemplate`): unchanged; it is refused downstream.
 - Agents for the mail system: none is seeded; with Law 2 the planner now refuses at plan time and says no agent may touch `mailpit-local`, instead of handing the mail to the sales agent.
+
+## §7. Live proof and what is still open (2026-12-14)
+
+In the browser, workspace page:
+
+- dev-admin, sales agent picked, "Search sales records for customer orders": plan = one NXS node, "search:data on sales-finance/sales_record", by the sales agent; delegation issued; the node fails at the connector; run closed `no_eligible_results`.
+- Same words, warehouse agent picked: refused before anything ran; the card offers the sales agent ("Agent has capability 'search:data' on system 'sales-finance'") with Accept Suggestions and Cancel Run.
+
+Open, each outside this amendment:
+
+- **The connector step (friction log F-28).** `packages/connectors/postgres/postgres.connector.ts:225` accepts `rawPayload.sql` only. The planner's template action carries capability, system, resource type, operands and target terms, and no SQL (`lexical-decomposition.ts` `synthesizeNxsActionTemplate`; its own comment: "V2 connectors interpret it per their target system semantics"). Nothing built turns one into the other, on either path, so a typed data request has never returned rows from Postgres. This needs a design ruling: where the mapping from a resource type to a query lives.
+- **Stale ladder records on an existing install (F-29).** Principals registered before the access envelope existed hold no capabilities, data classes or run types, and the seed never updates an existing record. Their runs stop at the delegation mint (`firewall_rights`).
+- **The refusal screen** shows `no_eligible_results` without the connector's reason (item 6).
