@@ -41,8 +41,9 @@ export function RunCheckbackCard({ runId, checkback }: RunCheckbackCardProps) {
   };
 
   const altLabel = formatAlternative(checkback);
-  const allowLabel = checkback.alternativeTier ? 'Allow Alternative' : 'Allow';
-  const allowDisabled = checkback.alternativeTier === null;
+  // "Allow" approves the alternative tier. With no alternative there is
+  // nothing to allow, so the button is not offered.
+  const hasAlternative = checkback.alternativeTier !== null;
 
   return (
     <div className="nx-checkback-card" role="alert">
@@ -52,15 +53,21 @@ export function RunCheckbackCard({ runId, checkback }: RunCheckbackCardProps) {
       <div className="nx-checkback-message">{checkback.message}</div>
 
       <dl className="nx-checkback-details">
-        <div className="nx-checkback-detail-row">
-          <dt>Selected tier</dt>
-          <dd>
-            <span className="nx-checkback-mono">{checkback.primaryTier ?? 'unknown'}</span>{' '}
-            <span className="nx-checkback-status nx-checkback-status--unhealthy">
-              no healthy endpoints
-            </span>
-          </dd>
-        </div>
+        {checkback.primaryTier !== null && (
+          <div className="nx-checkback-detail-row">
+            <dt>Selected tier</dt>
+            <dd>
+              <span className="nx-checkback-mono">{checkback.primaryTier}</span>{' '}
+              {checkback.primaryHealthy ? (
+                <span className="nx-checkback-status">healthy</span>
+              ) : (
+                <span className="nx-checkback-status nx-checkback-status--unhealthy">
+                  no healthy endpoints
+                </span>
+              )}
+            </dd>
+          </div>
+        )}
         {altLabel && (
           <div className="nx-checkback-detail-row">
             <dt>Alternative</dt>
@@ -78,13 +85,15 @@ export function RunCheckbackCard({ runId, checkback }: RunCheckbackCardProps) {
       {error && <div className="nx-checkback-error">{error}</div>}
 
       <div className="nx-checkback-actions">
-        <button
-          className="nx-btn nx-btn--approve"
-          onClick={() => void submit('allow')}
-          disabled={submitting !== null || allowDisabled}
-        >
-          {submitting === 'allow' ? 'Submitting…' : allowLabel}
-        </button>
+        {hasAlternative && (
+          <button
+            className="nx-btn nx-btn--approve"
+            onClick={() => void submit('allow')}
+            disabled={submitting !== null}
+          >
+            {submitting === 'allow' ? 'Submitting…' : 'Allow Alternative'}
+          </button>
+        )}
         <button
           className="nx-btn nx-btn--deny"
           onClick={() => void submit('deny')}

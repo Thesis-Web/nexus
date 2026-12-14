@@ -1,9 +1,9 @@
 // packages/workspace-ref/src/client/components/sidebar.tsx
 // Blueprint §3.3 (shell), §3.5.4 (file artifacts), §3.5.1 (run tracking).
 
-type RunOutcome = 'success' | 'denied' | 'error';
+export type RunOutcome = 'success' | 'denied' | 'error' | 'cancelled';
 
-interface RunEntry {
+export interface RunEntry {
   runId: string;
   title: string;
   status: 'open' | 'closed';
@@ -13,6 +13,11 @@ interface RunEntry {
    * meta line color so denied / errored runs don't read as green completions.
    */
   outcome?: RunOutcome;
+  /**
+   * The run is open and waits on the person (a plan review, or a request
+   * the planner could not plan). Hard Law 4: such a run is not denied.
+   */
+  awaitingUser?: boolean;
 }
 
 interface FileEntry {
@@ -57,9 +62,12 @@ export function Sidebar({ runs, activeRunId, files, onSelectRun }: SidebarProps)
               ? 'Denied'
               : outcome === 'error'
                 ? 'Error'
-                : isClosed
-                  ? 'Completed'
-                  : null;
+                : outcome === 'cancelled'
+                  ? 'Cancelled'
+                  : isClosed
+                    ? 'Completed'
+                    : null;
+          const awaitingUser = !isClosed && run.awaitingUser === true;
           return (
             <div
               key={run.runId}
@@ -69,7 +77,11 @@ export function Sidebar({ runs, activeRunId, files, onSelectRun }: SidebarProps)
               <div
                 className={`nx-run-item-title ${run.runId === activeRunId ? 'nx-run-item-title--active' : ''}`}
               >
-                {!isClosed ? (
+                {awaitingUser ? (
+                  <span style={{ color: 'var(--nx-amber)', fontWeight: 600 }}>
+                    Needs your decision
+                  </span>
+                ) : !isClosed ? (
                   <span style={{ color: 'var(--nx-green)', fontWeight: 600 }}>Running…</span>
                 ) : null}
                 {!isClosed ? <br /> : null}

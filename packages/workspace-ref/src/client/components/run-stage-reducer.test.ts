@@ -510,6 +510,192 @@ describe('computeRunTimeline', () => {
 // Distinct from the legacy NVG-tier checkback that only carries
 // `{ planId }` in detail.
 
+// The event sequence the live ledger holds for a prompt the planner could
+// not map (run e675204a, 2026-12-14). No run_closed is written: by Hard
+// Law 4 the run stays open until the person decides.
+const UNMAPPABLE_EVENTS: RunEvent[] = [
+  ev('run_opened', {}, '2026-12-14T00:00:00.000Z'),
+  ev('planner_plan_trace', { branch: 'lexical_decomposition' }, '2026-12-14T00:00:00.100Z'),
+  ev(
+    'planner_infeasible',
+    { reason: 'unmappable_request', reasonDetail: 'no intent matched', suggestedCount: 0 },
+    '2026-12-14T00:00:00.200Z'
+  ),
+  ev(
+    'plan_checkback_required',
+    { reason: 'unmappable_request', reasonDetail: 'no intent matched', suggestedCount: 0 },
+    '2026-12-14T00:00:00.300Z'
+  ),
+  ev('unmapped_prompt', { promptDigest: 'abc' }, '2026-12-14T00:00:00.400Z'),
+];
+
+const statusOf = (timeline: ReturnType<typeof computeRunTimeline>, id: string): string =>
+  timeline.stages.find(s => s.id === id)?.status ?? 'missing';
+
+describe('computeRunTimeline — a run that waits on the person', () => {
+  it('is open, and no later step is ticked, when the planner could not map the words', () => {
+    const timeline = computeRunTimeline(UNMAPPABLE_EVENTS);
+    expect(timeline.closed).toBe(false);
+    expect(timeline.awaitingUser).toBe(true);
+    expect(timeline.cancelledByUser).toBe(false);
+    expect(statusOf(timeline, 'planning')).toBe('denied');
+    expect(statusOf(timeline, 'plan_review')).toBe('active');
+    for (const id of ['delegation', 'nvg_wall', 'agent_response', 'compile', 'final_response']) {
+      expect(statusOf(timeline, id)).toBe('pending');
+    }
+    expect(statusOf(timeline, 'run_closed')).toBe('pending');
+  });
+
+  it("does not read the planner's request for a decision as a model-tier review", () => {
+    const timeline = computeRunTimeline(UNMAPPABLE_EVENTS);
+    expect(timeline.pendingCheckback).toBeNull();
+    expect(timeline.failure?.stageId).toBe('planning');
+    expect(timeline.failure?.code).toBe('unmappable_request');
+  });
+
+  it('still reads a model-tier review, and waits on the person for it', () => {
+    const timeline = computeRunTimeline([
+      ev('run_opened', {}, '2026-12-14T00:00:00.000Z'),
+      ev('plan_created', { planId: 'p1' }, '2026-12-14T00:00:01.000Z'),
+      ev(
+        'plan_checkback_required',
+        {
+          planDigest: 'd1',
+          primaryTier: 'frontier_general',
+          primaryHealthy: false,
+          alternativeTier: 'local_general',
+          message: 'No healthy endpoints available within your model-tier ceiling.',
+        },
+        '2026-12-14T00:00:02.000Z'
+      ),
+    ]);
+    expect(timeline.pendingCheckback?.alternativeTier).toBe('local_general');
+    expect(timeline.awaitingUser).toBe(true);
+    expect(timeline.closed).toBe(false);
+  });
+
+  it('an event type the page does not know never closes the run or ticks a later step', () => {
+    const timeline = computeRunTimeline([
+      ev('run_opened', {}, '2026-12-14T00:00:00.000Z'),
+      ev('plan_created', { planId: 'p1' }, '2026-12-14T00:00:01.000Z'),
+      ev('future_event_type_we_dont_know_about', {}, '2026-12-14T00:00:02.000Z'),
+    ]);
+    expect(timeline.closed).toBe(false);
+    expect(timeline.awaitingUser).toBe(false);
+    for (const id of ['delegation', 'nvg_wall', 'agent_response', 'compile', 'final_response']) {
+      expect(statusOf(timeline, id)).toBe('pending');
+    }
+    expect(statusOf(timeline, 'run_closed')).toBe('pending');
+  });
+
+  it('reads Cancel Run as closed by the person, not as an error', () => {
+    const timeline = computeRunTimeline([
+      ...UNMAPPABLE_EVENTS,
+      ev(
+        'user_cancelled_run',
+        { reason: 'user_cancelled_after_checkback', source: 'plan_checkback_modal' },
+        '2026-12-14T00:00:09.000Z'
+      ),
+    ]);
+    expect(timeline.closed).toBe(true);
+    expect(timeline.awaitingUser).toBe(false);
+    expect(timeline.cancelledByUser).toBe(true);
+    const closed = timeline.stages.find(s => s.id === 'run_closed');
+    expect(closed?.status).toBe('complete');
+    expect(closed?.detailLines).toEqual(['Cancelled by you']);
+    expect(statusOf(timeline, 'plan_review')).toBe('skipped');
+  });
+
+  it('a run that completed is not waiting and was not cancelled', () => {
+    const timeline = computeRunTimeline(SUCCESS_EVENTS);
+    expect(timeline.awaitingUser).toBe(false);
+    expect(timeline.cancelledByUser).toBe(false);
+  });
+});
+
+// The event sequence the live ledger holds for a governed action whose
+// connector refused the payload (run 758e674a, 2026-12-14).
+const NXS_FAILED_EVENTS: RunEvent[] = [
+  ev('run_opened', {}, '2026-12-14T00:00:00.000Z'),
+  ev('planner_plan_trace', {}, '2026-12-14T00:00:00.100Z'),
+  ev('plan_created', { planId: 'p1', nodeCount: 1 }, '2026-12-14T00:00:00.200Z'),
+  ev('plan_confirmed', { planId: 'p1' }, '2026-12-14T00:00:00.300Z'),
+  ev('orchestrator_dispatched', { selectedAgentCount: 1 }, '2026-12-14T00:00:00.400Z'),
+  ev('delegation_issued', { delegationId: 'd1' }, '2026-12-14T00:00:00.500Z'),
+  ev('node_dispatched', { nodeId: 'n1' }, '2026-12-14T00:00:00.600Z'),
+  ev(
+    'nxs_action',
+    { verb: 'search', target: 'sales-finance', finalOutcome: 'error_dispatch' },
+    '2026-12-14T00:00:00.700Z'
+  ),
+  ev('partial_result', { sourceType: 'nxs_execution_result' }, '2026-12-14T00:00:00.800Z'),
+  ev(
+    'node_failed',
+    {
+      nodeId: 'n1',
+      failureReason:
+        'nxs_dispatch_failed: error_dispatch (gate_06_execution: INVALID_PAYLOAD: [postgres:sales-finance] denied: invalid payload shape)',
+    },
+    '2026-12-14T00:00:00.900Z'
+  ),
+  ev('dag_step_error', { reason: 'no_compile_eligible_nodes' }, '2026-12-14T00:00:01.000Z'),
+  ev('compile_not_applicable', { reason: 'no_eligible_results' }, '2026-12-14T00:00:01.100Z'),
+  ev(
+    'final_response',
+    { outcome: 'no_eligible_results', payload: null },
+    '2026-12-14T00:00:01.200Z'
+  ),
+  ev(
+    'run_closed',
+    { closeReason: 'compile_not_applicable', finalOutcome: 'no_eligible_results' },
+    '2026-12-14T00:00:01.300Z'
+  ),
+];
+
+describe('computeRunTimeline — a governed action (NXS), not a model call', () => {
+  it('names the step for what ran: the action gates, not the model wall', () => {
+    const timeline = computeRunTimeline(NXS_FAILED_EVENTS);
+    expect(timeline.stages.find(s => s.id === 'nvg_wall')?.label).toBe(
+      'NXS gates — Governed action'
+    );
+    const model = computeRunTimeline(SUCCESS_EVENTS);
+    expect(model.stages.find(s => s.id === 'nvg_wall')?.label).toBe('NVG Wall — Model invocation');
+  });
+
+  it('carries the gate or connector reason, and says the failure came through NXS', () => {
+    const timeline = computeRunTimeline(NXS_FAILED_EVENTS);
+    expect(timeline.failure?.stageId).toBe('nvg_wall');
+    expect(timeline.failure?.code).toBe('nxs_dispatch_failed');
+    expect(timeline.failure?.message).toContain('INVALID_PAYLOAD');
+    expect(timeline.failure?.viaNxs).toBe(true);
+  });
+
+  it('does not tick Governed Response when the run produced none', () => {
+    const timeline = computeRunTimeline(NXS_FAILED_EVENTS);
+    const final = timeline.stages.find(s => s.id === 'final_response');
+    expect(final?.status).toBe('skipped');
+    expect(final?.detailLines).toEqual(['No governed response: no_eligible_results']);
+    expect(timeline.finalResponseBody).toBeNull();
+  });
+
+  it('a model-wall refusal is not marked as coming through NXS', () => {
+    const timeline = computeRunTimeline([
+      ev('run_opened', {}, '2026-12-14T00:00:00.000Z'),
+      ev('plan_created', { planId: 'p1' }, '2026-12-14T00:00:01.000Z'),
+      ev('node_dispatched', { nodeId: 'n1' }, '2026-12-14T00:00:02.000Z'),
+      ev(
+        'node_failed',
+        { failureReason: 'nvg_denied: ceiling exceeded', governanceDenied: true },
+        '2026-12-14T00:00:03.000Z'
+      ),
+    ]);
+    expect(timeline.failure?.viaNxs).toBe(false);
+    expect(timeline.stages.find(s => s.id === 'nvg_wall')?.label).toBe(
+      'NVG Wall — Model invocation'
+    );
+  });
+});
+
 describe('computeRunTimeline — pendingPlannerCheckback extraction', () => {
   const PLANNER_CHECKBACK_PAYLOAD = {
     reason: 'no_capable_agent',

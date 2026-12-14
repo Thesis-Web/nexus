@@ -18,7 +18,7 @@ import { useMe } from './hooks/use-me.js';
 import { useElevatedSession } from './hooks/use-elevated-session.js';
 import { useRoute } from './hooks/use-route.js';
 import { Login } from './components/login.js';
-import { Sidebar } from './components/sidebar.js';
+import { Sidebar, type RunEntry, type RunOutcome } from './components/sidebar.js';
 import { PromptPanel, type PromptSubmission } from './components/prompt-panel.js';
 import { RunDisplay } from './components/run-display.js';
 import { AdminEntryButton } from './components/admin/admin-entry-button.js';
@@ -36,18 +36,7 @@ import {
 } from './api.js';
 import { computeRunTimeline } from './components/run-stage-reducer.js';
 
-// ── Run entry for sidebar ─────────────────────────────────────────────────
-
-type RunOutcome = 'success' | 'denied' | 'error';
-
-interface RunEntry {
-  runId: string;
-  title: string;
-  status: 'open' | 'closed';
-  timestamp: string;
-  /** Final outcome — only set once the run has closed. */
-  outcome?: RunOutcome;
-}
+// ── File entry for sidebar ──────────────────────────
 
 interface FileEntry {
   fileId: string;
@@ -251,14 +240,31 @@ function App() {
   useEffect(() => {
     if (!activeRunId) return;
     const timeline = computeRunTimeline(runEvents.events);
-    if (!timeline.closed) return;
-    const outcome: RunOutcome = timeline.failure
-      ? timeline.failure.governanceDenied
-        ? 'denied'
-        : 'error'
-      : 'success';
+    if (!timeline.closed) {
+      // Open and waiting on the person is its own state: not running, and
+      // not denied (Hard Law 4).
+      setRuns(prev =>
+        prev.map(r =>
+          r.runId === activeRunId && r.awaitingUser !== timeline.awaitingUser
+            ? { ...r, awaitingUser: timeline.awaitingUser }
+            : r
+        )
+      );
+      return;
+    }
+    const outcome: RunOutcome = timeline.cancelledByUser
+      ? 'cancelled'
+      : timeline.failure
+        ? timeline.failure.governanceDenied
+          ? 'denied'
+          : 'error'
+        : 'success';
     setRuns(prev =>
-      prev.map(r => (r.runId === activeRunId ? { ...r, status: 'closed' as const, outcome } : r))
+      prev.map(r =>
+        r.runId === activeRunId
+          ? { ...r, status: 'closed' as const, outcome, awaitingUser: false }
+          : r
+      )
     );
   }, [runEvents.events, runEvents.status, activeRunId]);
 

@@ -118,6 +118,7 @@ export function RunDisplay({
           code: planRejection.reason || 'planner_infeasible',
           message: planRejection.reasonDetail || '',
           governanceDenied: true,
+          viaNxs: false,
         }
       : null;
 
@@ -252,6 +253,7 @@ export function RunDisplay({
             reason={failure.code}
             reasonDetail={failure.message ?? ''}
             chatWorkspaces={chatWorkspaces}
+            runClosed={timeline.closed}
             onResolved={() => {
               // The originating run is now closed (or being closed); the
               // SSE-driven timeline will pick up the terminal event and

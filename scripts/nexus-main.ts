@@ -95,6 +95,7 @@ import { nowIso, CAPABILITY_IDS, FINAL_OUTCOME, OCT_LEVEL } from '@nexus/contrac
 import { aggregatePayloadLabels, resolveAggregatedProvenance } from '@nexus/runtime-utils';
 import { bootstrap, bootstrapWorkspace, type BootstrapResult } from './nexus-bootstrap.js';
 import { ActorRegistryAgentReader } from './ref-agent-registry-reader.js';
+import { nxsFailureReason } from './nxs-failure-reason.js';
 import {
   RefOrchestrator,
   RefRunCoordinator,
@@ -814,7 +815,7 @@ const program = createCli({
             evidenceRecordId: nxsResult.evidenceRecord.recordId,
             finalOutcome,
           },
-          failureReason: ('nxs_dispatch_failed: ' + finalOutcome) as NonEmpty,
+          failureReason: nxsFailureReason(nxsResult.evidenceRecord),
           governanceDenied: isDeniedOutcome,
         };
       };

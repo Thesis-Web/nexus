@@ -59,6 +59,11 @@ export interface PlannerSuggestionCardProps {
    * picks the workspace and sends again from the prompt panel.
    */
   chatWorkspaces?: readonly string[];
+  /**
+   * The run has closed (the person cancelled it). The card then keeps its
+   * explanation and offers nothing to press: there is nothing left to cancel.
+   */
+  runClosed?: boolean;
   /** Called after the originating run is closed. The parent re-renders
    *  without the card. Passes null because no new runId is created. */
   onResolved: (newRunId: null) => void;
@@ -75,6 +80,7 @@ export function PlannerSuggestionCard({
   reason,
   reasonDetail,
   chatWorkspaces = [],
+  runClosed = false,
   onResolved,
 }: PlannerSuggestionCardProps) {
   const [submitting, setSubmitting] = useState(false);
@@ -119,18 +125,22 @@ export function PlannerSuggestionCard({
         </div>
       )}
 
-      <div className="nx-planner-suggestion-actions">
-        <button
-          type="button"
-          className="nx-btn nx-btn--deny"
-          disabled={submitting}
-          onClick={() => void cancel()}
-        >
-          {submitting ? 'Cancelling…' : 'Cancel Run'}
-        </button>
-      </div>
-      <div className="nx-planner-suggestion-footnote">
-        To retry, cancel this run and submit a new prompt from the prompt panel.
+      {!runClosed && (
+        <div className="nx-planner-suggestion-actions">
+          <button
+            type="button"
+            className="nx-btn nx-btn--deny"
+            disabled={submitting}
+            onClick={() => void cancel()}
+          >
+            {submitting ? 'Cancelling…' : 'Cancel Run'}
+          </button>
+        </div>
+      )}
+      <div className="nx-planner-suggestion-footnote" data-testid="planner-suggestion-footnote">
+        {runClosed
+          ? 'This run is closed. To try again, send a new prompt from the prompt panel.'
+          : 'To retry, cancel this run and submit a new prompt from the prompt panel.'}
       </div>
 
       {error && (

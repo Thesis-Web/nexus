@@ -77,14 +77,28 @@ export interface RunTimelineState {
   runStartedAt: string | null;
   /** ISO timestamp of run_closed (or last event if no run_closed). */
   runEndedAt: string | null;
-  /** True iff a run_closed event has landed. */
+  /** True iff a terminal event (run_closed or user_cancelled_run) has landed. */
   closed: boolean;
+  /**
+   * The run is open and cannot go on until the person decides: a model-tier
+   * review is pending, or the planner could not plan the request. By Hard
+   * Law 4 such a run is not denied and not closed.
+   */
+  awaitingUser: boolean;
+  /** The person closed the run (Cancel Run). Not a refusal and not an error. */
+  cancelledByUser: boolean;
   /** Set when the run terminated abnormally — drives the denial card. */
   failure: {
     stageId: StageId;
     code: string;
     message: string;
     governanceDenied: boolean;
+    /**
+     * The run stopped at a governed action (the NXS gates or the target
+     * system's connector), not at a model call. The card must not then
+     * speak of the model wall.
+     */
+    viaNxs: boolean;
   } | null;
   /**
    * If the last event we know about is a `final_response`, its body is here
@@ -244,6 +258,10 @@ const STAGE_DEFS: ReadonlyArray<StageDef> = [
       'plan_checkback_sent',
       'plan_confirmed',
       'planner_infeasible', // HL#4 canonical (legacy `plan_rejected` removed 2026-05-23)
+      // The planner's own record of the branch it took, and its note to
+      // the admins that the words matched no action. Both are planning.
+      'planner_plan_trace',
+      'unmapped_prompt',
     ]),
   },
   {
@@ -262,7 +280,15 @@ const STAGE_DEFS: ReadonlyArray<StageDef> = [
   {
     id: 'nvg_wall',
     label: 'NVG Wall — Model invocation',
-    events: new Set(['node_dispatched', 'node_failed', 'node_timed_out', 'node_skipped']),
+    // `nxs_action` is the action gates' own record of a governed action
+    // node; a model node writes none. See `nodeStageLabel`.
+    events: new Set([
+      'node_dispatched',
+      'node_failed',
+      'node_timed_out',
+      'node_skipped',
+      'nxs_action',
+    ]),
   },
   {
     id: 'agent_response',
@@ -333,11 +359,15 @@ function bucketEvents(events: RunEvent[]): Map<StageId, RunEvent[]> {
   const buckets = new Map<StageId, RunEvent[]>();
   for (const def of STAGE_DEFS) buckets.set(def.id, []);
 
+  // The stage the most recent known event landed on. An event the page
+  // does not know rides there, so it can never open a later stage.
+  let lastTouched: StageId = 'prompt_received';
   for (const ev of events) {
     let placed = false;
     for (const def of STAGE_DEFS) {
       if (def.events.has(ev.type)) {
         buckets.get(def.id)!.push(ev);
+        lastTouched = def.id;
         placed = true;
         break;
       }
@@ -357,7 +387,7 @@ function bucketEvents(events: RunEvent[]): Map<StageId, RunEvent[]> {
           ? 'agent_response'
           : ev.type.startsWith('node_')
             ? 'nvg_wall'
-            : 'run_closed';
+            : lastTouched;
       buckets.get(fallback)!.push(ev);
     }
   }
@@ -478,6 +508,11 @@ function extractPendingCheckback(events: RunEvent[]): PendingCheckback | null {
   }
   if (!lastRequired || !lastRequired.detail) return null;
   const detail = lastRequired.detail;
+  // The same event type carries two different requests. The model-tier
+  // review (written after a plan exists) names tiers. The planner's
+  // "cannot plan this" signal names a reason and no tier; the planner
+  // cards answer that one, so it is not a tier review.
+  if (!('primaryTier' in detail) && !('alternativeTier' in detail)) return null;
   const altEp = detail['alternativeEndpoint'] as
     | { endpointId?: unknown; modelName?: unknown; tier?: unknown }
     | null
@@ -622,6 +657,44 @@ function describeCompile(events: RunEvent[]): string[] {
   return lines;
 }
 
+/**
+ * The outcome of a run whose final_response event carries no response
+ * (no artifact, no body, and an outcome other than completed); null when
+ * a response exists.
+ */
+function noResponseOutcome(events: RunEvent[]): string | null {
+  const final = events.find(e => e.type === 'final_response');
+  if (!final?.detail) return null;
+  if (str(final.detail['artifactId']) || str(final.detail['body'])) return null;
+  const outcome = str(final.detail['outcome']);
+  return outcome && outcome !== 'completed' ? outcome : null;
+}
+
+/** The final outcome of a governed action that did not execute; null if none. */
+function nxsStoppedOutcome(events: RunEvent[]): string | null {
+  for (const e of events) {
+    if (e.type !== 'nxs_action') continue;
+    const outcome = str(e.detail?.['finalOutcome']);
+    if (outcome && (outcome.startsWith('denied_') || outcome.startsWith('error'))) return outcome;
+  }
+  return null;
+}
+
+const MODEL_STAGE_LABEL = 'NVG Wall — Model invocation';
+const ACTION_STAGE_LABEL = 'NXS gates — Governed action';
+
+/**
+ * The node-execution step is named for what ran. A governed action goes
+ * through the NXS gates and writes `nxs_action`; a model call goes through
+ * the NVG wall and writes none.
+ */
+function nodeStageLabel(own: RunEvent[]): string {
+  const actions = own.filter(e => e.type === 'nxs_action').length;
+  if (actions === 0) return MODEL_STAGE_LABEL;
+  const nodes = own.filter(e => e.type === 'node_dispatched').length;
+  return actions >= nodes ? ACTION_STAGE_LABEL : 'NXS gates and NVG Wall — Actions and model calls';
+}
+
 function describeFinalResponse(events: RunEvent[]): {
   lines: string[];
   body: string | null;
@@ -629,6 +702,10 @@ function describeFinalResponse(events: RunEvent[]): {
 } {
   const final = events.find(e => e.type === 'final_response');
   if (!final?.detail) return { lines: [], body: null, artifactId: null };
+  const none = noResponseOutcome(events);
+  if (none !== null) {
+    return { lines: [`No governed response: ${none}`], body: null, artifactId: null };
+  }
   const lines: string[] = [];
   const artifactId = str(final.detail['artifactId']);
   if (artifactId) lines.push(`Artifact: ${shortId(artifactId)}`);
@@ -641,7 +718,19 @@ function describeFinalResponse(events: RunEvent[]): {
   };
 }
 
-function describeRunClosed(closedEvent: RunEvent | undefined): {
+/** The person closed the run: `user_cancelled_run`, or a close that says so. */
+function isUserCancel(closingEvents: RunEvent[]): boolean {
+  return closingEvents.some(
+    e =>
+      e.type === 'user_cancelled_run' ||
+      (e.type === 'run_closed' && str(e.detail?.['closeReason']) === 'user_cancelled')
+  );
+}
+
+function describeRunClosed(
+  closedEvent: RunEvent | undefined,
+  cancelledByUser: boolean
+): {
   lines: string[];
   status: StageStatus;
   failureCode: string | null;
@@ -649,6 +738,16 @@ function describeRunClosed(closedEvent: RunEvent | undefined): {
 } {
   if (!closedEvent?.detail) {
     return { lines: [], status: 'pending', failureCode: null, failureMessage: null };
+  }
+  if (cancelledByUser) {
+    // The run closed because the person closed it. That is the run ending
+    // as asked, not a failure of the run.
+    return {
+      lines: ['Cancelled by you'],
+      status: 'complete',
+      failureCode: null,
+      failureMessage: null,
+    };
   }
   const closeReason = str(closedEvent.detail['closeReason']);
   const closeReasonDetail = str(closedEvent.detail['closeReasonDetail']);
@@ -688,6 +787,8 @@ interface StageStatusContext {
   own: RunEvent[];
   /** Whether any later stage has at least one event. */
   hasLaterEvents: boolean;
+  /** Whether any later stage other than the closing one has an event. */
+  hasLaterWorkEvents: boolean;
   /** Whether run_closed has landed. */
   runClosed: boolean;
   /** Whether the run failed somewhere (anywhere in the timeline). */
@@ -711,8 +812,11 @@ function statusForStage(stageId: StageId, ctx: StageStatusContext): StageStatus 
         if (decision === 'allow') return 'complete';
         if (decision === 'deny') return 'denied';
       }
-      // plan_checkback_required without a resolution = active (waiting on user)
-      if (own.some(e => e.type === 'plan_checkback_required')) return 'active';
+      // plan_checkback_required without a resolution = active (waiting on
+      // user), until the run closes without one (the person cancelled).
+      if (own.some(e => e.type === 'plan_checkback_required')) {
+        return runClosed ? 'skipped' : 'active';
+      }
       break;
     }
     case 'nvg_wall': {
@@ -723,6 +827,10 @@ function statusForStage(stageId: StageId, ctx: StageStatusContext): StageStatus 
         return governanceDenied ? 'denied' : 'error';
       }
       if (own.some(e => e.type === 'node_timed_out')) return 'error';
+      // An action the gates refused or the connector failed, with no node
+      // event to say so (an action run outside a plan).
+      const stopped = nxsStoppedOutcome(own);
+      if (stopped) return stopped.startsWith('denied_') ? 'denied' : 'error';
       if (own.some(e => e.type === 'node_skipped')) return 'skipped';
       break;
     }
@@ -733,6 +841,12 @@ function statusForStage(stageId: StageId, ctx: StageStatusContext): StageStatus 
     case 'compile': {
       if (own.some(e => e.type === 'compile_guard_halt')) return 'error';
       if (own.some(e => e.type === 'compile_not_applicable')) return 'skipped';
+      break;
+    }
+    case 'final_response': {
+      // A final_response event that carries no response (the run had
+      // nothing to compile) is not a governed response.
+      if (own.length > 0 && noResponseOutcome(own) !== null) return 'skipped';
       break;
     }
     default:
@@ -746,9 +860,12 @@ function statusForStage(stageId: StageId, ctx: StageStatusContext): StageStatus 
     return hasLaterEvents ? 'skipped' : runClosed ? 'skipped' : 'pending';
   }
 
-  // Implicit completion: any later stage having events means we passed
-  // through this one cleanly (the orchestrator only advances on success).
-  if (hasLaterEvents) return 'complete';
+  // Implicit completion: a stage that began, with a later stage having
+  // events, was passed through cleanly (the orchestrator only advances on
+  // success). A stage with no events of its own never ran, so it is never
+  // ticked: it was skipped if later work happened, otherwise not reached.
+  if (hasLaterEvents && own.length > 0) return 'complete';
+  if (ctx.hasLaterWorkEvents) return 'skipped';
 
   // Stage-specific completion markers when no later stage has fired yet.
   if (own.length > 0) {
@@ -964,6 +1081,7 @@ export function computeRunTimeline(events: RunEvent[]): RunTimelineState {
   const closedEvents = buckets.get('run_closed') ?? [];
   const closedEvent = closedEvents[closedEvents.length - 1];
   const runClosed = closedEvent !== undefined;
+  const cancelledByUser = isUserCancel(closedEvents);
 
   // Determine whether the run failed anywhere — used to greyscale unreached
   // stages instead of marking them 'skipped'.
@@ -1002,9 +1120,14 @@ export function computeRunTimeline(events: RunEvent[]): RunTimelineState {
       later => (buckets.get(later.id) ?? []).length > 0
     );
 
+    const hasLaterWorkEvents = STAGE_DEFS.slice(idx + 1).some(
+      later => later.id !== 'run_closed' && (buckets.get(later.id) ?? []).length > 0
+    );
+
     let status = statusForStage(def.id, {
       own,
       hasLaterEvents,
+      hasLaterWorkEvents,
       runClosed,
       runFailed: failureSignals,
     });
@@ -1013,6 +1136,8 @@ export function computeRunTimeline(events: RunEvent[]): RunTimelineState {
     let detailLines: string[] = [];
     let failureCode: string | null = null;
     let failureMessage: string | null = null;
+    let label = def.label;
+    let viaNxs = false;
 
     switch (def.id) {
       case 'prompt_received':
@@ -1051,16 +1176,29 @@ export function computeRunTimeline(events: RunEvent[]): RunTimelineState {
         // expects to see it (next to the "Classification / Response" lines).
         const completed = agentResponseBucket.find(e => e.type === 'node_completed');
         detailLines = describeNvg(own, partial, completed);
+        const stageLabel = nodeStageLabel(own);
+        label = stageLabel;
         if (status === 'denied' || status === 'error') {
           const failed = own.find(e => e.type === 'node_failed' || e.type === 'node_timed_out');
-          const reasonStr = str(failed?.detail?.['failureReason']) ?? '';
-          const split = splitFailure(reasonStr);
-          failureCode = split.code || (failed?.type ?? 'node_failure');
-          failureMessage = split.message;
+          const stopped = nxsStoppedOutcome(own);
+          if (failed) {
+            const split = splitFailure(str(failed.detail?.['failureReason']) ?? '');
+            failureCode = split.code || failed.type;
+            failureMessage = split.message;
+          } else {
+            failureCode = stopped ?? 'node_failure';
+            failureMessage = '';
+          }
+          viaNxs = failureCode.startsWith('nxs_dispatch') || (!failed && stopped !== null);
         }
         if (status === 'active' && own.length > 0) {
-          // While we're waiting for the model: show the in-flight phases.
-          detailLines = [...detailLines, 'Classifying → Routing → Invoking model…'];
+          // While we wait: show the in-flight phases of what is running.
+          detailLines = [
+            ...detailLines,
+            stageLabel === MODEL_STAGE_LABEL
+              ? 'Classifying → Routing → Invoking model…'
+              : 'Passing the action gates…',
+          ];
         }
         break;
       }
@@ -1095,7 +1233,7 @@ export function computeRunTimeline(events: RunEvent[]): RunTimelineState {
         break;
       }
       case 'run_closed': {
-        const rc = describeRunClosed(closedEvent);
+        const rc = describeRunClosed(closedEvent, cancelledByUser);
         detailLines = rc.lines;
         if (own.length > 0 || runClosed) status = rc.status;
         if (rc.status === 'error') {
@@ -1118,12 +1256,13 @@ export function computeRunTimeline(events: RunEvent[]): RunTimelineState {
         code: failureCode ?? def.id,
         message: failureMessage ?? '',
         governanceDenied: status === 'denied',
+        viaNxs,
       };
     }
 
     stages.push({
       id: def.id,
-      label: def.label,
+      label,
       status,
       startedAt,
       completedAt,
@@ -1142,17 +1281,26 @@ export function computeRunTimeline(events: RunEvent[]): RunTimelineState {
   // Final-response body / artifact id, threaded so the existing Governed
   // Response card can keep rendering the inline body without re-fetching.
   const finalDescribe = describeFinalResponse(buckets.get('final_response') ?? []);
+  const pendingCheckback = extractPendingCheckback(events);
+  const pendingPlannerCheckback = extractPendingPlannerCheckback(events);
+  const plannerCouldNotPlan = (buckets.get('planning') ?? []).some(
+    e => e.type === 'planner_infeasible'
+  );
 
   return {
     stages,
     runStartedAt: runStartedAt ?? null,
     runEndedAt: runEndedAt ?? null,
     closed: runClosed,
+    awaitingUser:
+      !runClosed &&
+      (pendingCheckback !== null || pendingPlannerCheckback !== null || plannerCouldNotPlan),
+    cancelledByUser,
     failure: firstFailure,
     finalResponseBody: finalDescribe.body,
     finalArtifactId: finalDescribe.artifactId,
-    pendingCheckback: extractPendingCheckback(events),
-    pendingPlannerCheckback: extractPendingPlannerCheckback(events),
+    pendingCheckback,
+    pendingPlannerCheckback,
     dag: extractDagState(events),
   };
 }

@@ -66,6 +66,24 @@ describe('PlannerSuggestionCard — plain words for words that match no action',
   });
 });
 
+describe('PlannerSuggestionCard — a run that is already closed', () => {
+  it('offers no Cancel Run, and says how to try again', () => {
+    render(
+      <PlannerSuggestionCard
+        sourceRunId={SOURCE_RUN_ID}
+        reason="unmappable_request"
+        reasonDetail="no intent matched"
+        runClosed
+        onResolved={vi.fn()}
+      />
+    );
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByTestId('planner-suggestion-footnote').textContent).toBe(
+      'This run is closed. To try again, send a new prompt from the prompt panel.'
+    );
+  });
+});
+
 describe('PlannerSuggestionCard — render', () => {
   it('renders the "Orch suggests" framing with reason + reasonDetail and a single Cancel Run button', () => {
     render(
