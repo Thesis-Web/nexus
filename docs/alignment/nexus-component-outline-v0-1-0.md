@@ -785,6 +785,9 @@ Two distinct surfaces sharing one component (and one governance regime):
 
 ### P. Run Ledger
 
+> **Note 2026-12-14 (AMEND-nexus-workspace-run-truth-v0-1-0, pending ratification):** the screens that read this ledger say only what it says. A run with `planner_infeasible` or an unresolved `plan_checkback_required` and no terminal event is shown as waiting on the person, never as denied or closed (Hard Law 4). `denied` is used only where `node_failed.governanceDenied` is true; any other failure is an error. `node_failed.failureReason` for a governed action carries the refusing gate and denial code, or the connector's error type and redacted summary. An event type a screen does not know never opens or closes a stage.
+
+
 - The forensic, replayable record of every event in a run.
 - Append-only. Signed. Ordered by monotonic run-sequence (not
   wall-clock).
