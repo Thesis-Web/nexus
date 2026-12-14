@@ -4,19 +4,21 @@
 // Branch 3 — preferred-agents preflight feasibility check.
 //
 // Triggers when the workspace populated `selectedAgentIds` (operator
-// preference path). The planner:
-//   1. Determines the required capability set (from `requiredCapabilities`
-//      OR by inferring via truncated Layer A→C on the prompt).
-//   2. Projects each selected agent's capabilities from the live
-//      ActorRegistry.
-//   3. Checks every required capability is covered by at least one
-//      selected agent.
-//   4. PASS → build a plan with the operator's preferred agents via
-//      the extracted `plan-assembly.planStandard` machinery.
-//   5. FAIL → produce a `RejectionCheckbackPayload` populated from
-//      what the lexicon (via registry findByCapability) would have
-//      picked. Coordinator surfaces this via `plan_checkback_sent` +
-//      `OrchestratorPlanPreview.rejection`.
+// preference path). Amended by
+// AMEND-nexus-planner-agent-assignment-v0-1-0: a picked agent decides who
+// does the work, never what work is done.
+//
+//   1. Every picked agent must be registered.
+//   2. A prompt and no explicit capabilities (the workspace path): the
+//      prompt is decomposed exactly as on Branch 4, with the nodes
+//      assigned among the picked agents. PASS → the template's sub-task
+//      DAG goes to `plan-assembly.planFromSubTasks`; a system node stays
+//      a system node.
+//   3. Explicit `requiredCapabilities` (API / metadata tier): each must
+//      be covered by a picked agent. PASS → `plan-assembly.planStandard`.
+//   4. FAIL (either path) → a `RejectionCheckbackPayload` naming what is
+//      missing and the agents that could take it. Coordinator surfaces
+//      this via `plan_checkback_sent` + `OrchestratorPlanPreview.rejection`.
 //
 // Authority scope reminder (§1.3, F06):
 //   - Planner adjudicates AGENT / CAPABILITY feasibility only.
@@ -35,21 +37,37 @@ import type {
   SuggestedAgent,
   Uuid,
 } from '@nexus/contracts';
-import { isVisible, planStandard, type PlanAssemblyDeps } from '@nexus/orch-ref';
-import { decomposeLexically } from './lexical-decomposition.js';
+import { isVisible, planFromSubTasks, planStandard, type PlanAssemblyDeps } from '@nexus/orch-ref';
+import {
+  decomposeLexically,
+  describeUnassigned,
+  type LexicalDecompositionNoAgent,
+} from './lexical-decomposition.js';
 import { resolveLexical } from './lexical-resolver.js';
-import type { LexiconTablesV1 } from './types.js';
+import type { LexicalResolutionResult, LexiconTablesV1 } from './types.js';
 
 // ─── Result discriminated union ───
+
+/**
+ * What the decomposition matched, for the trace
+ * (AMEND-nexus-planner-agent-assignment-v0-1-0 Law 5). Present whenever
+ * the plan or the refusal came from the prompt.
+ */
+export interface PreflightLexicalTrace {
+  resolution: LexicalResolutionResult;
+  candidateIntents: NonEmpty[];
+  selectedIntent: NonEmpty;
+  candidateTemplates: NonEmpty[];
+  selectedTemplate: NonEmpty;
+}
 
 export interface PreflightPassResult {
   kind: 'pass';
   plan: ExecutionPlan;
   // Trace data
   requiredCapabilities: NonEmpty[];
-  // The preferred-agents path doesn't run full Layer A-D so candidate
-  // agents are just the selected ones for trace purposes.
   candidateAgents: ReadonlyArray<{ capability: NonEmpty; agentIds: Uuid[] }>;
+  lexical?: PreflightLexicalTrace;
 }
 
 export interface PreflightRejectWithSuggestions {
@@ -60,6 +78,7 @@ export interface PreflightRejectWithSuggestions {
   requiredCapabilities: NonEmpty[];
   missingCapabilities: NonEmpty[];
   candidateAgents: ReadonlyArray<{ capability: NonEmpty; agentIds: Uuid[] }>;
+  lexical?: PreflightLexicalTrace;
 }
 
 export interface PreflightRejectMalformed {
@@ -79,34 +98,6 @@ export type PreflightResult =
   | PreflightRejectFromAssembly;
 
 // ─── Helpers ───
-
-/**
- * Infer required capabilities from a prompt by running a truncated
- * Layer A→C of the lexical pipeline (no Layer D template expansion).
- *
- * Returns null when the lexical resolver cannot match an intent — the
- * caller maps that to a `malformed_request` rejection because preflight
- * needs SOME capability set to check against.
- */
-async function inferRequiredCapabilities(
-  prompt: NonEmpty,
-  tables: LexiconTablesV1,
-  context: PlannerContext
-): Promise<NonEmpty[] | null> {
-  const resolution = resolveLexical(prompt, tables);
-  // We don't actually run full Layer D — just need the intent's
-  // required capabilities. decomposeLexically does Layer C+D together;
-  // when it fails on Layer D we still get the capability set from
-  // its `no_agent` / `no_intent` branches.
-  const decomposed = await decomposeLexically(prompt, resolution, tables, context);
-  if (decomposed.kind === 'plan') return [...decomposed.requiredCapabilities];
-  if (decomposed.kind === 'no_agent') return [...decomposed.requiredCapabilities];
-  if (decomposed.kind === 'ambiguous') {
-    // Ambiguous intent — we can't pick one capability set. Bail.
-    return null;
-  }
-  return null;
-}
 
 /**
  * Build the per-capability candidate-agent map for the trace and for
@@ -180,6 +171,27 @@ export interface PreflightInput {
   orchestratorActorId: Uuid;
 }
 
+function malformed(detail: string): PreflightRejectMalformed {
+  return {
+    kind: 'reject_malformed',
+    rejection: {
+      rejected: true,
+      reason: 'malformed_request',
+      reasonDetail: `preflight_preferred_agents: ${detail}` as NonEmpty,
+      suggestedAlternatives: [],
+    },
+  };
+}
+
+function assemblyDeps(input: PreflightInput): PlanAssemblyDeps {
+  return {
+    computeDigest: input.computeDigest,
+    plannerType: input.plannerType,
+    plannerVersion: input.plannerVersion,
+    orchestratorActorId: input.orchestratorActorId,
+  };
+}
+
 /**
  * Run Branch 3 (preferred-agents preflight) end-to-end.
  *
@@ -189,62 +201,157 @@ export interface PreflightInput {
  * + trace stash + (on `reject_with_suggestions`) checkback stash.
  */
 export async function runPreflight(input: PreflightInput): Promise<PreflightResult> {
-  const { request, context, tables } = input;
+  const { request, context } = input;
 
-  // ── Step 1: Determine required capabilities ──
-  let requiredCapabilities: NonEmpty[];
-  if (request.requiredCapabilities.length > 0) {
-    requiredCapabilities = [...request.requiredCapabilities];
-  } else if (request.tier === 'normal' && request.prompt) {
-    // Truncated Layer A→C inference
-    const inferred = await inferRequiredCapabilities(request.prompt, tables, context);
-    if (inferred === null || inferred.length === 0) {
-      return {
-        kind: 'reject_malformed',
-        rejection: {
-          rejected: true,
-          reason: 'malformed_request',
-          reasonDetail:
-            'preflight_preferred_agents: cannot infer required capabilities from prompt (no intent matched OR ambiguous intent)' as NonEmpty,
-          suggestedAlternatives: [],
-        },
-      };
-    }
-    requiredCapabilities = inferred;
-  } else {
-    // metadata tier with empty requiredCapabilities + no prompt
-    return {
-      kind: 'reject_malformed',
-      rejection: {
-        rejected: true,
-        reason: 'malformed_request',
-        reasonDetail:
-          'preflight_preferred_agents: metadata-tier request with non-empty selectedAgentIds requires non-empty requiredCapabilities in V1' as NonEmpty,
-        suggestedAlternatives: [],
-      },
-    };
-  }
-
-  // ── Step 2: Project selected agents' capabilities ──
+  // ── Step 1: every picked agent must be registered ──
   const agentCapabilities = new Map<Uuid, NonEmpty[]>();
   for (const agentId of request.selectedAgentIds) {
     const agent = await context.registry.getById(agentId);
     if (!agent) {
-      return {
-        kind: 'reject_malformed',
-        rejection: {
-          rejected: true,
-          reason: 'malformed_request',
-          reasonDetail:
-            `preflight_preferred_agents: selectedAgentId '${agentId}' not found in registry` as NonEmpty,
-          suggestedAlternatives: [],
-        },
-      };
+      return malformed(`selectedAgentId '${agentId}' not found in registry`);
     }
     agentCapabilities.set(agentId, [...agent.capabilities]);
   }
 
-  // ── Step 3: Check feasibility ──
+  // ── Step 2: what work is asked for ──
+  if (request.requiredCapabilities.length > 0) {
+    return preflightExplicitCapabilities(input, agentCapabilities);
+  }
+  if (request.tier === 'normal' && request.prompt) {
+    return preflightFromPrompt(input, request);
+  }
+  return malformed(
+    'metadata-tier request with non-empty selectedAgentIds requires non-empty requiredCapabilities in V1'
+  );
+}
+
+/**
+ * The workspace path: a prompt and picked agents. The prompt decides the
+ * work (the same decomposition as Branch 4); the picks decide who does it.
+ */
+async function preflightFromPrompt(
+  input: PreflightInput,
+  request: NormalPlannerRequest
+): Promise<PreflightResult> {
+  const { context, tables } = input;
+  const resolution = resolveLexical(request.prompt, tables);
+  const decomposed = await decomposeLexically(request.prompt, resolution, tables, context, {
+    preferredAgentIds: request.selectedAgentIds,
+  });
+
+  if (decomposed.kind === 'no_agent') {
+    return rejectUnassigned(request, resolution, decomposed);
+  }
+  if (decomposed.kind !== 'plan') {
+    // No intent, an ambiguous intent or a blocked alias: there is no
+    // work to hand to the picked agents.
+    return malformed(
+      'cannot infer required capabilities from prompt (no intent matched OR ambiguous intent)'
+    );
+  }
+
+  const lexical: PreflightLexicalTrace = {
+    resolution,
+    candidateIntents: decomposed.candidateIntents,
+    selectedIntent: decomposed.selectedIntent,
+    candidateTemplates: decomposed.candidateTemplates,
+    selectedTemplate: decomposed.selectedTemplate,
+  };
+  const derivedRequest: NormalPlannerRequest = {
+    ...request,
+    requiredCapabilities: [...decomposed.requiredCapabilities],
+    subTasks: decomposed.subTasks,
+    subTaskEdges: decomposed.subTaskEdges,
+  };
+  const result = await planFromSubTasks(derivedRequest, context, assemblyDeps(input));
+  if ('rejected' in result) {
+    return { kind: 'reject_from_assembly', rejection: result };
+  }
+  return {
+    kind: 'pass',
+    plan: result,
+    requiredCapabilities: [...decomposed.requiredCapabilities],
+    candidateAgents: decomposed.candidateAgents,
+    lexical,
+  };
+}
+
+/**
+ * The picked agents cannot take every node: refuse, and offer the agents
+ * that can (Law 4). A node nobody at all can take is named with nothing
+ * to offer.
+ */
+function rejectUnassigned(
+  request: NormalPlannerRequest,
+  resolution: LexicalResolutionResult,
+  decomposed: LexicalDecompositionNoAgent
+): PreflightRejectWithSuggestions {
+  const recommended: Uuid[] = [];
+  const alternatives: Record<string, SuggestedAgent[]> = {};
+  for (const node of decomposed.unassignedNodes) {
+    const offered = (alternatives[node.capability] ??= []);
+    for (const agentId of node.eligibleAgentIds) {
+      if (offered.some(suggestion => suggestion.agentId === agentId)) continue;
+      offered.push({
+        agentId,
+        capability: node.capability,
+        reason: (node.system === null
+          ? `Agent has capability '${node.capability}'`
+          : `Agent has capability '${node.capability}' on system '${node.system}'`) as NonEmpty,
+      });
+    }
+    const pick = node.eligibleAgentIds[0];
+    if (pick !== undefined && !recommended.includes(pick)) recommended.push(pick);
+  }
+
+  const reasonDetail = `preflight_preferred_agents_insufficient: ${decomposed.unassignedNodes
+    .map(describeUnassigned)
+    .join(
+      ', '
+    )} uncovered by selectedAgentIds [${request.selectedAgentIds.join(', ')}]` as NonEmpty;
+
+  return {
+    kind: 'reject_with_suggestions',
+    rejection: {
+      rejected: true,
+      reason: 'no_capable_agent',
+      reasonDetail,
+      suggestedAlternatives: Object.values(alternatives).flat(),
+    },
+    checkback: {
+      reason: 'no_capable_agent',
+      reasonDetail,
+      missingCapabilities: [...decomposed.missingCapabilities],
+      rejectedSelectedAgentIds: [...request.selectedAgentIds],
+      recommendedSelectedAgentIds: recommended,
+      alternativesByCapability: alternatives,
+    },
+    requiredCapabilities: [...decomposed.requiredCapabilities],
+    missingCapabilities: [...decomposed.missingCapabilities],
+    candidateAgents: decomposed.candidateAgents,
+    lexical: {
+      resolution,
+      candidateIntents: decomposed.candidateIntents,
+      selectedIntent: decomposed.selectedIntent,
+      candidateTemplates: decomposed.candidateTemplates,
+      selectedTemplate: decomposed.selectedTemplate,
+    },
+  };
+}
+
+/**
+ * The API / metadata path: the caller named the capabilities. There is
+ * no template to assign, so the legacy single-node-per-agent assembly
+ * (`planStandard`) is kept.
+ */
+async function preflightExplicitCapabilities(
+  input: PreflightInput,
+  agentCapabilities: ReadonlyMap<Uuid, NonEmpty[]>
+): Promise<PreflightResult> {
+  const { request, context } = input;
+  const requiredCapabilities: NonEmpty[] = [...request.requiredCapabilities];
+
+  // ── Feasibility: every capability covered by a picked agent ──
   const missing: NonEmpty[] = [];
   for (const cap of requiredCapabilities) {
     let covered = false;
@@ -267,24 +374,9 @@ export async function runPreflight(input: PreflightInput): Promise<PreflightResu
     });
   }
 
-  // ── Step 4 (PASS path): emit plan with operator's preferred agents ──
+  // ── PASS: emit plan with operator's preferred agents ──
   if (missing.length === 0) {
-    // Build a derived request with the required capabilities populated
-    // (if they were inferred from the prompt rather than supplied).
-    // plan-assembly.planStandard expects requiredCapabilities populated.
-    const derivedRequest: NormalPlannerRequest | MetadataPlannerRequest = {
-      ...request,
-      requiredCapabilities,
-    } as NormalPlannerRequest | MetadataPlannerRequest;
-
-    const deps: PlanAssemblyDeps = {
-      computeDigest: input.computeDigest,
-      plannerType: input.plannerType,
-      plannerVersion: input.plannerVersion,
-      orchestratorActorId: input.orchestratorActorId,
-    };
-
-    const result = await planStandard(derivedRequest, context, deps);
+    const result = await planStandard(request, context, assemblyDeps(input));
     if ('rejected' in result) {
       return {
         kind: 'reject_from_assembly',
@@ -299,7 +391,7 @@ export async function runPreflight(input: PreflightInput): Promise<PreflightResu
     };
   }
 
-  // ── Step 5 (FAIL path): rejection with counter-suggestion ──
+  // ── FAIL: rejection with counter-suggestion ──
   const { recommended, alternatives } = buildRecommendedAgents(missing, candidatesByCap);
 
   const rejection: PlanRejection = {

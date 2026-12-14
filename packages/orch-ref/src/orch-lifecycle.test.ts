@@ -161,6 +161,7 @@ function makeAgent(agentId: Uuid): AgentCapabilityEntry {
     agentId,
     actorClass: 'ai_agent' as NonEmpty,
     capabilities: ['default' as NonEmpty],
+    allowedSystems: ['stub' as NonEmpty],
     octTier: 'oct_open' as NonEmpty,
     environment: 'development' as NonEmpty,
     enabled: true,

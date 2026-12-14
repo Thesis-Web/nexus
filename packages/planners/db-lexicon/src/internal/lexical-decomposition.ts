@@ -92,6 +92,22 @@ export interface LexicalDecompositionNoIntent {
   reasonDetail: string;
 }
 
+/**
+ * A template node that could not be assigned
+ * (AMEND-nexus-planner-agent-assignment-v0-1-0 Laws 2, 4).
+ */
+export interface UnassignedNode {
+  nodeKey: string;
+  capability: NonEmpty;
+  /** The system the node acts on; null for a node that touches none. */
+  system: NonEmpty | null;
+  /**
+   * Agents that could take the node. Empty when nobody can; non-empty
+   * only when the operator's picks excluded them.
+   */
+  eligibleAgentIds: Uuid[];
+}
+
 export interface LexicalDecompositionNoAgent {
   kind: 'no_agent';
   candidateIntents: NonEmpty[];
@@ -100,7 +116,24 @@ export interface LexicalDecompositionNoAgent {
   selectedTemplate: NonEmpty;
   requiredCapabilities: NonEmpty[];
   missingCapabilities: NonEmpty[];
+  unassignedNodes: UnassignedNode[];
+  candidateAgents: ReadonlyArray<{ capability: NonEmpty; agentIds: Uuid[] }>;
   reasonDetail: string;
+}
+
+/** Operator preferences the decomposition honours. */
+export interface DecompositionOptions {
+  /**
+   * The agents the operator picked. When non-empty every node is
+   * assigned to one of them or the decomposition answers `no_agent`:
+   * a pick decides who does the work, never what work is done (Law 1).
+   */
+  readonly preferredAgentIds?: ReadonlyArray<Uuid>;
+}
+
+/** "search:data on sales-finance", or the bare capability. */
+export function describeUnassigned(node: UnassignedNode): string {
+  return node.system === null ? node.capability : `${node.capability} on ${node.system}`;
 }
 
 export interface LexicalDecompositionBlocked {
@@ -231,24 +264,43 @@ function findCandidateTemplates(
 }
 
 /**
- * Expand a single workflow template — collect its nodes, edges, and
- * candidate agents (filtered by capability ceiling).
+ * Expand a single workflow template — collect its nodes, edges, and the
+ * agents each node may go to.
+ *
+ * AMEND-nexus-planner-agent-assignment-v0-1-0:
+ *   Law 2 — an `nxs` node with a resolved target system is offered only
+ *           to agents that list that system.
+ *   Law 3 — agents of the target system come first for every node.
+ *   Law 1 — with operator picks, a node is assigned only among them.
  */
 async function expandTemplate(
   template: PlannerWorkflowTemplate,
   tables: LexiconTablesV1,
-  context: PlannerContext
+  context: PlannerContext,
+  targetSystem: NonEmpty | null,
+  preferredAgentIds: ReadonlyArray<Uuid>
 ): Promise<ExpandedTemplate> {
   const nodes = tables.nodesByTemplate.get(template.templateId) ?? [];
   const edges = tables.edgesByTemplate.get(template.templateId) ?? [];
+  const picked = new Set<Uuid>(preferredAgentIds);
 
+  const eligibleByNodeKey = new Map<string, Uuid[]>();
   const agentsByNodeKey = new Map<string, Uuid[]>();
   for (const node of nodes) {
     const candidates = await context.registry.findByCapability(node.capability);
     const visible = candidates.filter(a => a.enabled && isVisible(a, context.capabilityCeiling));
+    const ofSystem = visible.filter(
+      a => targetSystem !== null && a.allowedSystems.includes(targetSystem)
+    );
+    const others = visible.filter(a => !ofSystem.includes(a));
+    const touchesSystem = node.kind === 'nxs' && targetSystem !== null;
+    const eligible = (touchesSystem ? ofSystem : [...ofSystem, ...others]).map(
+      a => a.agentId as Uuid
+    );
+    eligibleByNodeKey.set(node.nodeKey, eligible);
     agentsByNodeKey.set(
       node.nodeKey,
-      visible.map(a => a.agentId as Uuid)
+      picked.size === 0 ? eligible : eligible.filter(agentId => picked.has(agentId))
     );
   }
 
@@ -256,6 +308,8 @@ async function expandTemplate(
     template,
     nodes,
     edges,
+    targetSystem,
+    eligibleByNodeKey,
     agentsByNodeKey,
   };
 }
@@ -359,14 +413,19 @@ function buildSubTasksFromTemplate(
   resolution: LexicalResolutionResult,
   targetCatalogEntries: PlannerTargetCatalog[],
   prompt: NonEmpty
-): { subTasks: SubTaskDecl[]; subTaskEdges: SubTaskEdgeHint[]; missing: NonEmpty[] } | null {
+): { subTasks: SubTaskDecl[]; subTaskEdges: SubTaskEdgeHint[]; missing: UnassignedNode[] } | null {
   const subTasks: SubTaskDecl[] = [];
-  const missing: NonEmpty[] = [];
+  const missing: UnassignedNode[] = [];
 
   for (const node of expanded.nodes) {
     const candidates = expanded.agentsByNodeKey.get(node.nodeKey) ?? [];
     if (candidates.length === 0) {
-      missing.push(node.capability);
+      missing.push({
+        nodeKey: node.nodeKey,
+        capability: node.capability,
+        system: node.kind === 'nxs' ? expanded.targetSystem : null,
+        eligibleAgentIds: [...(expanded.eligibleByNodeKey.get(node.nodeKey) ?? [])],
+      });
       continue;
     }
     const agentId = candidates[0]!;
@@ -443,7 +502,8 @@ export async function decomposeLexically(
   prompt: NonEmpty,
   resolution: LexicalResolutionResult,
   tables: LexiconTablesV1,
-  context: PlannerContext
+  context: PlannerContext,
+  options: DecompositionOptions = {}
 ): Promise<LexicalDecompositionResult> {
   // Short-circuit on blocked alias from Layer B.
   if (resolution.hasBlockedAlias) {
@@ -497,7 +557,13 @@ export async function decomposeLexically(
   const selectedTemplate = templates[0]!;
 
   // ── Layer D — expand template + agent assignment ──
-  const expanded = await expandTemplate(selectedTemplate, tables, context);
+  const expanded = await expandTemplate(
+    selectedTemplate,
+    tables,
+    context,
+    targetCatalogEntries[0]?.system ?? null,
+    options.preferredAgentIds ?? []
+  );
   const built = buildSubTasksFromTemplate(expanded, resolution, targetCatalogEntries, prompt);
 
   if (built === null) {
@@ -508,6 +574,16 @@ export async function decomposeLexically(
     };
   }
 
+  // Per-capability candidate-agents list for the trace: every agent that
+  // could take each node, whoever was picked.
+  const candidateAgents: { capability: NonEmpty; agentIds: Uuid[] }[] = [];
+  for (const node of expanded.nodes) {
+    candidateAgents.push({
+      capability: node.capability,
+      agentIds: [...(expanded.eligibleByNodeKey.get(node.nodeKey) ?? [])],
+    });
+  }
+
   if (built.missing.length > 0) {
     return {
       kind: 'no_agent',
@@ -516,19 +592,13 @@ export async function decomposeLexically(
       candidateTemplates: allTemplates,
       selectedTemplate: selectedTemplate.templateId,
       requiredCapabilities: [...selectedIntentCaps],
-      missingCapabilities: built.missing,
-      reasonDetail: `no_capable_agent: capabilities without visible agents: ${built.missing.join(', ')}`,
+      missingCapabilities: [...new Set(built.missing.map(node => node.capability))],
+      unassignedNodes: built.missing,
+      candidateAgents,
+      reasonDetail: `no_capable_agent: capabilities without visible agents: ${built.missing
+        .map(describeUnassigned)
+        .join(', ')}`,
     };
-  }
-
-  // Build per-capability candidate-agents list for the trace.
-  const candidateAgents: { capability: NonEmpty; agentIds: Uuid[] }[] = [];
-  for (const node of expanded.nodes) {
-    const agents = expanded.agentsByNodeKey.get(node.nodeKey) ?? [];
-    candidateAgents.push({
-      capability: node.capability,
-      agentIds: [...agents],
-    });
   }
 
   return {

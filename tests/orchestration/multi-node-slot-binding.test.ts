@@ -203,6 +203,7 @@ function makeAgent(agentId: Uuid): AgentCapabilityEntry {
     agentId,
     actorClass: 'ai_agent' as NonEmpty,
     capabilities: ['read:warehouse:inventory' as NonEmpty, 'write:warehouse:inventory' as NonEmpty],
+    allowedSystems: ['warehouse' as NonEmpty],
     octTier: 'oct_open' as NonEmpty,
     environment: 'development' as NonEmpty,
     enabled: true,

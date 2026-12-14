@@ -30,12 +30,14 @@ function toCapabilityEntry(actor: {
   environment: string;
   octLevel: string | null;
   allowedCapabilities?: string[];
+  allowedSystems?: string[];
   enabled?: boolean;
 }): AgentCapabilityEntry {
   return {
     agentId: actor.actorId,
     actorClass: actor.actorClass as NonEmpty,
     capabilities: (actor.allowedCapabilities ?? []) as NonEmpty[],
+    allowedSystems: (actor.allowedSystems ?? []) as NonEmpty[],
     octTier: (actor.octLevel ?? 'OCT-OPEN') as NonEmpty,
     environment: actor.environment as NonEmpty,
     enabled: actor.enabled ?? true,

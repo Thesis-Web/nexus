@@ -53,7 +53,7 @@ import {
 import { createHash } from 'node:crypto';
 import { decomposeLexically } from './internal/lexical-decomposition.js';
 import { resolveLexical } from './internal/lexical-resolver.js';
-import { runPreflight } from './internal/preflight.js';
+import { runPreflight, type PreflightLexicalTrace } from './internal/preflight.js';
 import type { LexiconTablesV1 } from './internal/types.js';
 import { pickTemplateForPrompt, type PickedTemplate } from './output-contract-selector.js';
 
@@ -660,6 +660,7 @@ export class DbLexiconTransformerPlanner
     pre: {
       requiredCapabilities: NonEmpty[];
       candidateAgents: ReadonlyArray<{ capability: NonEmpty; agentIds: Uuid[] }>;
+      lexical?: PreflightLexicalTrace;
     },
     planOutcome: PlannerPlanTrace['planOutcome'],
     rejectionReason: PlanRejectionReason | null,
@@ -682,6 +683,15 @@ export class DbLexiconTransformerPlanner
       planOutcome === 'plan_created'
         ? 'preferred_agents_satisfy'
         : 'preferred_agents_insufficient_alternatives_suggested';
+    // AMEND-nexus-planner-agent-assignment Law 5 — when the work came from
+    // the prompt, the trace says what was matched, as Branch 4's does.
+    if (pre.lexical) {
+      trace.lexicalMatches = lexicalMatchesFromResolution(pre.lexical.resolution);
+      trace.candidateIntents = [...pre.lexical.candidateIntents];
+      trace.selectedIntent = pre.lexical.selectedIntent;
+      trace.candidateTemplates = [...pre.lexical.candidateTemplates];
+      trace.selectedTemplate = pre.lexical.selectedTemplate;
+    }
     trace.requiredCapabilities = [...pre.requiredCapabilities];
     trace.candidateAgents = [...pre.candidateAgents];
     trace.planOutcome = planOutcome;

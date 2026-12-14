@@ -32,6 +32,13 @@ export interface AgentCapabilityEntry {
   agentId: Uuid;
   actorClass: NonEmpty;
   capabilities: NonEmpty[];
+  /**
+   * Target systems this agent may touch (`Actor.allowedSystems`). The
+   * planner assigns a system node only to an agent that lists the node's
+   * system — equality, no wildcard, as at the delegation mint
+   * (AMEND-nexus-planner-agent-assignment-v0-1-0 Law 2).
+   */
+  allowedSystems: NonEmpty[];
   octTier: NonEmpty;
   environment: NonEmpty;
   enabled: boolean;

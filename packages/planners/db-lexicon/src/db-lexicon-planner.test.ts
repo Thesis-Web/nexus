@@ -55,6 +55,7 @@ const WAREHOUSE_AGENT: AgentCapabilityEntry = {
     'search:data' as NonEmpty,
     'update:record:internal' as NonEmpty,
   ],
+  allowedSystems: ['warehouse' as NonEmpty],
   octTier: 'OCT-OPEN' as NonEmpty,
   environment: 'reference' as NonEmpty,
   enabled: true,
@@ -68,6 +69,7 @@ const SALES_AGENT: AgentCapabilityEntry = {
     'query:data' as NonEmpty,
     'search:data' as NonEmpty,
   ],
+  allowedSystems: ['sales-finance' as NonEmpty],
   octTier: 'OCT-OPEN' as NonEmpty,
   environment: 'reference' as NonEmpty,
   enabled: true,
@@ -77,6 +79,7 @@ const SECURE_AGENT: AgentCapabilityEntry = {
   agentId: SECURE_AGENT_ID,
   actorClass: 'SUPERVISED_AGENT' as NonEmpty,
   capabilities: ['read:record:single' as NonEmpty],
+  allowedSystems: ['stub' as NonEmpty],
   octTier: 'OCT-SECURE' as NonEmpty,
   environment: 'reference' as NonEmpty,
   enabled: true,
@@ -343,6 +346,166 @@ describe('DbLexiconTransformerPlanner — Branch 4 lexical decomposition (wareho
 
 // ─── Branch dispatch + malformed ───
 
+// ─── Agent assignment (AMEND-nexus-planner-agent-assignment-v0-1-0) ───
+
+const GENERAL_AGENT_ID = '00000000-0000-4000-8000-0000000000a9' as Uuid;
+
+/** Holds the capabilities, may touch only the stub system. */
+const GENERAL_AGENT: AgentCapabilityEntry = {
+  agentId: GENERAL_AGENT_ID,
+  actorClass: 'SUPERVISED_AGENT' as NonEmpty,
+  capabilities: [
+    'read:record:single' as NonEmpty,
+    'search:data' as NonEmpty,
+    'synthesize:content' as NonEmpty,
+  ],
+  allowedSystems: ['stub' as NonEmpty],
+  octTier: 'OCT-OPEN' as NonEmpty,
+  environment: 'reference' as NonEmpty,
+  enabled: true,
+};
+
+/** A context whose registry lists the agents in the order given. */
+function contextOf(agents: AgentCapabilityEntry[]): PlannerContext {
+  return {
+    registry: {
+      async findByCapability(capability: NonEmpty): Promise<AgentCapabilityEntry[]> {
+        return agents.filter(a => a.capabilities.includes(capability));
+      },
+      async getById(agentId: Uuid): Promise<AgentCapabilityEntry | null> {
+        return agents.find(a => a.agentId === agentId) ?? null;
+      },
+      async listVisible(): Promise<AgentCapabilityEntry[]> {
+        return agents;
+      },
+    },
+    capabilityCeiling: [],
+    maxSplitDepth: 3,
+  };
+}
+
+const SALES_PROMPT = 'Search sales records for customer orders' as NonEmpty;
+
+describe('DbLexiconTransformerPlanner — agent assignment', () => {
+  it('Law 1: a picked agent keeps the data step — sales search is one NXS node on sales-finance', async () => {
+    const result = await planner.plan(
+      baseNormalRequest({ prompt: SALES_PROMPT, selectedAgentIds: [SALES_AGENT_ID] }),
+      TEST_CONTEXT
+    );
+    expect('rejected' in result, JSON.stringify(result)).toBe(false);
+    const plan = result as ExecutionPlan;
+    expect(plan.nodes).toHaveLength(1);
+    expect(plan.nodes[0]).toMatchObject({
+      nodeType: 'nxs_dispatch',
+      requiresNxs: true,
+      agentId: SALES_AGENT_ID,
+      subTaskKey: 'search',
+    });
+    expect(plan.nodes[0]?.actionTemplate?.target.system).toBe('sales-finance');
+  });
+
+  it('Law 1: a picked agent gets the same DAG as no pick — the warehouse adjustment', async () => {
+    const result = await planner.plan(
+      baseNormalRequest({
+        prompt: 'pull the warehouse inventory and adjust it +2 from receiving today' as NonEmpty,
+        selectedAgentIds: [WAREHOUSE_AGENT_ID],
+      }),
+      TEST_CONTEXT
+    );
+    expect('rejected' in result, JSON.stringify(result)).toBe(false);
+    const plan = result as ExecutionPlan;
+    expect(plan.nodes.map(n => [n.subTaskKey, n.nodeType])).toEqual([
+      ['read_inventory', 'nxs_dispatch'],
+      ['compute_adjusted_units', 'nvg_dispatch'],
+      ['write_inventory', 'nxs_dispatch'],
+    ]);
+    expect(new Set(plan.nodes.map(n => n.agentId))).toEqual(new Set([WAREHOUSE_AGENT_ID]));
+    expect(plan.edges).toHaveLength(2);
+  });
+
+  it('Law 5: the picked-agent trace names the matches, the intent and the template', async () => {
+    await planner.plan(
+      baseNormalRequest({ prompt: SALES_PROMPT, selectedAgentIds: [SALES_AGENT_ID] }),
+      TEST_CONTEXT
+    );
+    const trace = planner.getLastTrace();
+    expect(trace?.branch).toBe('preflight_preferred_agents');
+    expect(trace?.preflightOutcome).toBe('preferred_agents_satisfy');
+    expect(trace?.selectedTemplate).toBe('workflow_sales_search_records_v1');
+    expect(trace?.selectedIntent).not.toBeNull();
+    expect(trace?.lexicalMatches.length).toBeGreaterThan(0);
+    expect(trace?.operatorPreference?.selectedAgentIds).toEqual([SALES_AGENT_ID]);
+  });
+
+  it('Law 2: with no pick, a system step goes to an agent of that system, not the first capable one', async () => {
+    const result = await planner.plan(
+      baseNormalRequest({ prompt: SALES_PROMPT }),
+      contextOf([GENERAL_AGENT, WAREHOUSE_AGENT, SALES_AGENT])
+    );
+    expect('rejected' in result, JSON.stringify(result)).toBe(false);
+    expect((result as ExecutionPlan).nodes[0]?.agentId).toBe(SALES_AGENT_ID);
+  });
+
+  it('Law 2: when no agent may touch the system the plan is refused and the system is named', async () => {
+    const result = await planner.plan(
+      baseNormalRequest({ prompt: SALES_PROMPT }),
+      contextOf([GENERAL_AGENT, WAREHOUSE_AGENT])
+    );
+    expect('rejected' in result).toBe(true);
+    const rejection = result as PlanRejection;
+    expect(rejection.reason).toBe('no_capable_agent');
+    expect(rejection.reasonDetail).toContain('search:data');
+    expect(rejection.reasonDetail).toContain('sales-finance');
+  });
+
+  it('Law 3: a compute step over a system stays with an agent of that system', async () => {
+    const result = await planner.plan(
+      baseNormalRequest({
+        prompt: 'pull the warehouse inventory and adjust it +2 from receiving today' as NonEmpty,
+      }),
+      contextOf([GENERAL_AGENT, WAREHOUSE_AGENT, SALES_AGENT])
+    );
+    expect('rejected' in result, JSON.stringify(result)).toBe(false);
+    const compute = (result as ExecutionPlan).nodes.find(
+      n => n.subTaskKey === 'compute_adjusted_units'
+    );
+    expect(compute?.agentId).toBe(WAREHOUSE_AGENT_ID);
+  });
+
+  it('Law 4: the wrong agent picked is refused, with the agent that can do it', async () => {
+    const result = await planner.plan(
+      baseNormalRequest({ prompt: SALES_PROMPT, selectedAgentIds: [WAREHOUSE_AGENT_ID] }),
+      TEST_CONTEXT
+    );
+    expect('rejected' in result).toBe(true);
+    const rejection = result as PlanRejection;
+    expect(rejection.reason).toBe('no_capable_agent');
+    expect(rejection.reasonDetail).toContain('sales-finance');
+    expect(rejection.suggestedAlternatives.map(a => a.agentId)).toEqual([SALES_AGENT_ID]);
+
+    const checkback = planner.getLastRejectionCheckback();
+    expect(checkback?.missingCapabilities).toEqual(['search:data']);
+    expect(checkback?.rejectedSelectedAgentIds).toEqual([WAREHOUSE_AGENT_ID]);
+    expect(checkback?.recommendedSelectedAgentIds).toEqual([SALES_AGENT_ID]);
+
+    const trace = planner.getLastTrace();
+    expect(trace?.preflightOutcome).toBe('preferred_agents_insufficient_alternatives_suggested');
+    expect(trace?.selectedTemplate).toBe('workflow_sales_search_records_v1');
+  });
+
+  it('Law 4: an agent that is not registered is still refused as before', async () => {
+    const result = await planner.plan(
+      baseNormalRequest({
+        prompt: SALES_PROMPT,
+        selectedAgentIds: ['00000000-0000-4000-8000-00000000dead' as Uuid],
+      }),
+      TEST_CONTEXT
+    );
+    expect((result as PlanRejection).reason).toBe('malformed_request');
+    expect((result as PlanRejection).reasonDetail).toContain('not found in registry');
+  });
+});
+
 describe('DbLexiconTransformerPlanner — malformed requests', () => {
   it('metadata tier with no subTasks AND no selectedAgentIds → malformed_request', async () => {
     const request: MetadataPlannerRequest = {
@@ -381,6 +544,7 @@ const CHAT_AGENT: AgentCapabilityEntry = {
   agentId: CHAT_AGENT_ID,
   actorClass: 'SUPERVISED_AGENT' as NonEmpty,
   capabilities: ['synthesize:content' as NonEmpty],
+  allowedSystems: ['stub' as NonEmpty],
   octTier: 'OCT-OPEN' as NonEmpty,
   environment: 'reference' as NonEmpty,
   enabled: true,
@@ -390,6 +554,7 @@ const CHAT_AGENT_2: AgentCapabilityEntry = {
   agentId: CHAT_AGENT_2_ID,
   actorClass: 'SUPERVISED_AGENT' as NonEmpty,
   capabilities: ['synthesize:content' as NonEmpty],
+  allowedSystems: ['stub' as NonEmpty],
   octTier: 'OCT-OPEN' as NonEmpty,
   environment: 'reference' as NonEmpty,
   enabled: true,

@@ -163,7 +163,24 @@ export interface ExpandedTemplate {
   template: PlannerWorkflowTemplate;
   nodes: ReadonlyArray<PlannerWorkflowNode>;
   edges: ReadonlyArray<PlannerWorkflowEdge>;
-  /** Per node, the candidate agent IDs that match its capability. Filtered
-   *  by capability ceiling already; empty array means no visible agent. */
+  /**
+   * The system the template's `nxs` nodes act on: the first resolved
+   * target-catalog entry's system, or null when the prompt resolved no
+   * target.
+   */
+  targetSystem: NonEmpty | null;
+  /**
+   * Per node, every agent that could take it: enabled, inside the
+   * capability ceiling, holding the node's capability and, for an `nxs`
+   * node with a resolved target, listing its system. Agents of the
+   * target system come first, then registry order
+   * (AMEND-nexus-planner-agent-assignment-v0-1-0 Laws 2, 3).
+   */
+  eligibleByNodeKey: ReadonlyMap<string, ReadonlyArray<Uuid>>;
+  /**
+   * Per node, the agents it may be assigned to: the eligible ones,
+   * narrowed to the operator's picks when there are picks (Law 1). An
+   * empty array means the node cannot be assigned.
+   */
   agentsByNodeKey: ReadonlyMap<string, ReadonlyArray<Uuid>>;
 }

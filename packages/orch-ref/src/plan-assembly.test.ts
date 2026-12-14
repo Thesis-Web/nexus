@@ -88,6 +88,7 @@ function makeAgent(
     agentId: id as Uuid,
     actorClass: 'AUTONOMOUS_AGENT' as NonEmpty,
     capabilities: capabilities as NonEmpty[],
+    allowedSystems: ['stub' as NonEmpty],
     octTier: 'OCT-STANDARD' as NonEmpty,
     environment: 'production' as NonEmpty,
     enabled,
