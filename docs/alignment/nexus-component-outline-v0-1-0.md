@@ -840,9 +840,10 @@ Two distinct surfaces sharing one component (and one governance regime):
 - **Granting `nexus-admin` makes the keypair**
   (AMEND-nexus-admin-people-access-v0-1-0 Law E): until 2026-12-14 only
   dev-admin had one, so a second admin could sign nothing and the
-  double-admin pattern had no second signer. Revoking the role leaves
-  the keypair in place (the role is read on every request); retiring or
-  rotating an admin key is not yet ruled.
+  double-admin pattern had no second signer. **Open defect, not
+  ratified:** this lets one admin add a key to the registered-admin set
+  alone, around the signing council's two-signature `add_admin_key` /
+  `remove_admin_key` operation. See the amendment §8.
 
 ---
 
