@@ -763,7 +763,13 @@ export type AdminMutationKind =
   // Required by the Mailpit corridor spec — adding `mailpit-local` to a
   // persona's allowedSystems is a principal_update, not a seed-script edit.
   | 'principal_register'
-  | 'principal_update';
+  | 'principal_update'
+  // ── People & Access (AMEND-nexus-admin-people-access-v0-1-0) ──────────────
+  // Roles and sign-in credentials decide who can open the dashboard and who
+  // can sign in at all; each write is its own signed, ledgered mutation.
+  | 'actor_roles_update'
+  | 'credential_issue'
+  | 'credential_revoke';
 
 export interface SignedAdminMutation<TPayload> {
   readonly mutationKind: AdminMutationKind;
@@ -2439,4 +2445,12 @@ export type {
   ConnectorSetupState,
   ConnectorSetupStatus,
 } from './connector-factory.js';
+export type {
+  ActorCredentialIssuer,
+  ActorCredentialRecord,
+  ActorCredentialSource,
+  ActorCredentialStore,
+  ActorCredentialView,
+  IssuedActorCredential,
+} from './actor-credentials.js';
 export type { ApprovalChannelFactory } from './approval-channel-factory.js';

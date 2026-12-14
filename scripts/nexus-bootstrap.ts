@@ -33,6 +33,8 @@
 
 import type {
   Actor,
+  ActorCredentialIssuer,
+  ActorCredentialStore,
   ActorRegistry,
   PrincipalRegistry,
   IdentityProviderFactory,
@@ -198,6 +200,7 @@ import {
   InMemoryPrincipalStore,
   ApiKeyAuthProvider,
   JwtAuthProvider,
+  ReferenceCredentialIssuer,
 } from '../packages/identity-ref/src/index.js';
 import { FileBackedAdminSignerRegistry } from './admin-signer-registry.js';
 import type {
@@ -1014,6 +1017,12 @@ export interface WorkspaceBootstrapCoreDeps {
   // ORCH-WIRE-001: canonical stores
   actorRegistry: ActorRegistry;
   principalRegistry: PrincipalRegistry;
+  /**
+   * AMEND-nexus-admin-people-access Law F — where the digests of sign-in
+   * keys issued from the dashboard are kept. Absent: only keys read from
+   * files sign in, and the dashboard cannot issue one.
+   */
+  actorCredentialStore?: ActorCredentialStore;
 }
 
 /**
@@ -1046,6 +1055,8 @@ export interface WorkspaceApiDeps {
   verifySignature: (payload: string, signature: string, publicKey: string) => Promise<boolean>;
   workspaceJwtSecret?: string;
   identityProvider: IdentityProviderInterface;
+  /** The reference adapter's own key issuer (people-access Law F). */
+  actorCredentialIssuer?: ActorCredentialIssuer;
 }
 
 /**
@@ -1138,6 +1149,7 @@ export async function bootstrapWorkspace(
           // seed below carries roles: ['nexus-admin']; agents and test users
           // intentionally omit it so they cannot reach admin routes.
           roles: actor.roles ?? [],
+          ...(actor.enabled !== undefined ? { enabled: actor.enabled } : {}),
           ...(actor.owner !== undefined ? { owner: actor.owner } : {}),
           ...(actor.purpose !== undefined ? { purpose: actor.purpose } : {}),
           ...(actor.reviewCadence !== undefined ? { reviewCadence: actor.reviewCadence } : {}),
@@ -1157,7 +1169,13 @@ export async function bootstrapWorkspace(
       },
     };
 
-  const authProvider = new ApiKeyAuthProvider();
+  // Keys come from two places: files read below at start-up (the default
+  // admin, the seeded user ladder) and keys issued from the dashboard,
+  // looked up by digest in the credential store (people-access Law F).
+  const authProvider = new ApiKeyAuthProvider(coreDeps.actorCredentialStore);
+  const actorCredentialIssuer = coreDeps.actorCredentialStore
+    ? new ReferenceCredentialIssuer(coreDeps.actorCredentialStore, authProvider)
+    : undefined;
   const jwtAuthProvider = jwtSecret ? new JwtAuthProvider(jwtSecret) : undefined;
   const identityProvider = new ReferenceIdentityAdapter(
     canonicalActorAdapter,
@@ -1582,5 +1600,6 @@ export async function bootstrapWorkspace(
     verifySignature: verifySignatureFn,
     ...(jwtSecret !== undefined ? { workspaceJwtSecret: jwtSecret } : {}),
     identityProvider,
+    ...(actorCredentialIssuer !== undefined ? { actorCredentialIssuer } : {}),
   };
 }

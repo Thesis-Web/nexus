@@ -14,6 +14,8 @@ export interface ReferenceActorRecord {
   allowedSystems: string[];
   allowedCapabilities?: string[];
   roles?: string[];
+  /** Absent means enabled, as in the actor registry. */
+  enabled?: boolean;
   owner?: NonEmpty;
   purpose?: NonEmpty;
   reviewCadence?: NonEmpty;

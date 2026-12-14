@@ -13,6 +13,12 @@ export {
   type ReferenceActorRecord,
 } from './actor-store.js';
 export { InMemoryPrincipalStore, type ReferencePrincipalStore } from './principal-store.js';
-export { ApiKeyAuthProvider, type ReferenceAuthProvider } from './auth/api-key.js';
+export { ApiKeyAuthProvider, apiKeyDigest, type ReferenceAuthProvider } from './auth/api-key.js';
+export {
+  ISSUED_KEY_PREFIX,
+  ReferenceCredentialIssuer,
+  type FileKeyHolders,
+  type ReferenceCredentialIssuerOptions,
+} from './auth/credential-issuer.js';
 export { JwtAuthProvider } from './auth/jwt.js';
 export { CompositeAuthProvider } from './auth/composite.js';

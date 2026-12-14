@@ -130,4 +130,32 @@ describe('Reference Identity Adapter — spec §32', () => {
     expect(claims!.roleAssignments).toEqual([]);
     expect(claims!.capabilityCeilings[0]!.allowedCapabilities).toEqual([]);
   });
+
+  describe('a disabled actor — AMEND-nexus-admin-people-access Law I', () => {
+    it('resolves no identity, so it can neither sign in nor act', async () => {
+      await actorStore.register({
+        actorId: 'a-disabled' as Uuid,
+        actorClass: 'HUMAN',
+        principalId: principal.principalId,
+        environment: 'reference' as NonEmpty,
+        riskCeiling: 'high',
+        allowedSystems: ['stub'],
+        enabled: false,
+      });
+      expect(await adapter.resolveIdentity('a-disabled' as NonEmpty)).toBeNull();
+    });
+
+    it('resolves an actor that is enabled or carries no flag', async () => {
+      await actorStore.register({
+        actorId: 'a-enabled' as Uuid,
+        actorClass: 'HUMAN',
+        principalId: principal.principalId,
+        environment: 'reference' as NonEmpty,
+        riskCeiling: 'high',
+        allowedSystems: ['stub'],
+        enabled: true,
+      });
+      expect(await adapter.resolveIdentity('a-enabled' as NonEmpty)).not.toBeNull();
+    });
+  });
 });

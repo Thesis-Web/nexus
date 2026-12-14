@@ -23,6 +23,9 @@ import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { Express, Request, Response } from 'express';
 import type {
+  Actor,
+  ActorCredentialIssuer,
+  ActorCredentialView,
   ActorRegistry,
   Base64Url,
   ConnectorConfigurationIssue,
@@ -38,13 +41,20 @@ import type {
 } from '@nexus/contracts';
 import {
   ACTOR_CLASS,
+  ADMIN_ROLE,
   CAPABILITY_IDS,
+  FIREWALL_TRANSIT_CLASSES,
   MODEL_TIER,
   OCT_CEILINGS,
   OCT_LEVEL,
   RISK_TIER,
   RISK_TIER_ORDER,
+  ROLE_CATALOG,
+  RUN_TYPE_KINDS,
+  isCatalogRole,
   nowIso,
+  wouldLeaveNoAdmin,
+  type AdminAffectingChange,
 } from '@nexus/contracts';
 import { z } from 'zod';
 import { san } from './shared.js';
@@ -129,6 +139,18 @@ const EndpointUpdateSchema = z
   })
   .strict();
 
+/**
+ * Roles, sign-in keys and the empty-systems posture belong to people, not
+ * to agents or automations (AMEND-nexus-admin-people-access-v0-1-0).
+ */
+function isPerson(actor: Pick<Actor, 'actorClass'>): boolean {
+  return (
+    actor.actorClass === ACTOR_CLASS.HUMAN || actor.actorClass === ACTOR_CLASS.HUMAN_WITH_COPILOT
+  );
+}
+
+const AGENT_NEEDS_A_SYSTEM = 'an agent needs at least one system';
+
 const ActorCreateSchema = z
   .object({
     actorId: z.string().uuid(),
@@ -138,7 +160,11 @@ const ActorCreateSchema = z
     environment: z.string().min(1),
     riskCeiling: z.string().min(1),
     octLevel: z.string().min(1).optional(),
-    allowedSystems: z.array(concreteSystem).min(1),
+    // A person may hold no systems: that is the same default-deny posture
+    // the principal schema allows, and a person's actor carries the same
+    // envelope as their principal (AMEND-nexus-admin-people-access Law C).
+    // An agent with no system can do nothing, so it still needs one.
+    allowedSystems: z.array(concreteSystem),
     allowedCapabilities: z.array(z.string().min(1)).optional(),
     enabled: z.boolean().optional(),
     registeredAt: z.string().min(1).optional(),
@@ -146,7 +172,16 @@ const ActorCreateSchema = z
     purpose: z.string().min(1).optional(),
     reviewCadence: z.string().min(1).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((actor, ctx) => {
+    if (actor.allowedSystems.length === 0 && !isPerson(actor)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['allowedSystems'],
+        message: AGENT_NEEDS_A_SYSTEM,
+      });
+    }
+  });
 
 // F4.16 / Q2 / HL #10: octLevel is removed from generic actor update.
 // OCT can only be mutated through the signed assignOct flow (Spec F4.5);
@@ -160,7 +195,7 @@ const ActorUpdateSchema = z
     principalId: z.string().uuid().optional(),
     environment: z.string().min(1).optional(),
     riskCeiling: z.string().min(1).optional(),
-    allowedSystems: z.array(concreteSystem).min(1).optional(),
+    allowedSystems: z.array(concreteSystem).optional(),
     allowedCapabilities: z.array(z.string().min(1)).optional(),
     enabled: z.boolean().optional(),
     owner: z.string().min(1).optional(),
@@ -168,6 +203,30 @@ const ActorUpdateSchema = z
     reviewCadence: z.string().min(1).optional(),
   })
   .strict();
+
+// ── People & Access (AMEND-nexus-admin-people-access-v0-1-0) ───────────────
+//
+// Roles and sign-in keys are written through their own routes and their
+// own mutation kinds; neither is a field of the actor create/update
+// payloads, so an actor edit can never change who is an admin.
+const ActorRolesSchema = z.object({ roles: z.array(z.string().min(1)) }).strict();
+const CredentialIssueSchema = z.object({}).strict();
+
+const LAST_ADMIN_REFUSAL: AdminMutationHandlerOutcome = {
+  kind: 'failed',
+  reason:
+    'last_admin: this would leave no enabled admin, and nobody could open the dashboard. ' +
+    'Give another person the admin role first.',
+  statusCode: 409,
+};
+
+/** Law D last-admin guard against the registry as it stands. */
+async function refusesAsLastAdmin(
+  actorRegistry: ActorRegistry,
+  change: AdminAffectingChange
+): Promise<boolean> {
+  return wouldLeaveNoAdmin(await actorRegistry.list(), change);
+}
 
 // ── Principal RBAC writes (fix-spec post-consolidation 2026-05-23 §5) ──────
 //
@@ -1076,6 +1135,22 @@ export interface AdminWriterRouteDeps {
    * uses the mode-config path for the signed mode envelope.
    */
   readonly keyDirectory?: string;
+  /**
+   * AMEND-nexus-admin-people-access Law F — issues and revokes sign-in
+   * keys. Wired only when the identity provider is the reference adapter;
+   * under an enterprise provider that provider issues credentials and the
+   * credential routes answer 501.
+   */
+  readonly actorCredentialIssuer?: ActorCredentialIssuer;
+  /**
+   * AMEND-nexus-admin-people-access Law E — makes sure an admin
+   * principal's server-side signing keypair exists (outline §S).
+   * Composition root: core's `ensureAdminSigningKeypair` bound to the
+   * key directory. Without it the admin role cannot be granted.
+   */
+  readonly ensureAdminSigningKeypair?: (
+    principalId: string
+  ) => Promise<{ readonly created: boolean; readonly publicKey: string }>;
   readonly modeConfigPath?: string;
   /**
    * Mode signer for AMEND §3.6. Production: composition root wraps
@@ -1699,11 +1774,27 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
               statusCode: 404,
             };
           }
+          if (
+            payload.enabled === false &&
+            (await refusesAsLastAdmin(deps.actorRegistry, { kind: 'disable', actorId }))
+          ) {
+            return LAST_ADMIN_REFUSAL;
+          }
           const updated = {
             ...existing,
             ...omitUndefined(payload),
             actorId: existing.actorId,
           };
+          const nextSystems = payload.allowedSystems ?? existing.allowedSystems;
+          const nextClass = payload.actorClass ?? existing.actorClass;
+          if (nextSystems.length === 0 && !isPerson({ actorClass: nextClass })) {
+            return {
+              kind: 'failed',
+              reason: 'Validation failed',
+              statusCode: 400,
+              details: [{ path: 'allowedSystems', message: AGENT_NEEDS_A_SYSTEM }],
+            };
+          }
           await deps.actorRegistry.update(
             actorId as Uuid,
             updated as unknown as Parameters<typeof deps.actorRegistry.update>[1]
@@ -1735,11 +1826,191 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
               statusCode: 404,
             };
           }
+          if (await refusesAsLastAdmin(deps.actorRegistry, { kind: 'delete', actorId })) {
+            return LAST_ADMIN_REFUSAL;
+          }
+          // A deleted person's sign-in keys go with them.
+          await deps.actorCredentialIssuer?.revokeAllForActor(actorId as Uuid);
           await deps.actorRegistry.delete(actorId as Uuid);
           return {
             kind: 'ok',
             result: { actorId, deleted: true, requiresRestart: false },
           };
+        } catch (err) {
+          return failureFromError(err);
+        }
+      },
+    })
+  );
+
+  // ═══ SURFACE 2a: People & Access — roles and sign-in keys ═══
+  // AMEND-nexus-admin-people-access-v0-1-0 §2 Laws D, E, F.
+
+  app.put(
+    '/workspace/admin/setup/actors/:actorId/roles',
+    withAdminMutation<z.infer<typeof ActorRolesSchema>>(deps, {
+      mutationKind: 'actor_roles_update',
+      parsePayload: parsePayloadWithZod(ActorRolesSchema),
+      handler: async (payload, ctx) => {
+        if (!deps.actorRegistry) {
+          return { kind: 'failed', reason: 'Actor registry not configured', statusCode: 501 };
+        }
+        try {
+          const actorId = String(ctx.req.params['actorId']);
+          const existing = await deps.actorRegistry.get(actorId as Uuid);
+          if (!existing) {
+            return { kind: 'failed', reason: 'Actor ' + actorId + ' not found', statusCode: 404 };
+          }
+          const roles = [...new Set(payload.roles)];
+          const unknown = roles.filter(role => !isCatalogRole(role));
+          if (unknown.length > 0) {
+            const catalog = ROLE_CATALOG.map(entry => entry.role).join(', ');
+            return {
+              kind: 'failed',
+              reason: 'Validation failed',
+              statusCode: 400,
+              details: unknown.map(role => ({
+                path: 'roles',
+                message: `'${role}' is not a role (roles: ${catalog})`,
+              })),
+            };
+          }
+          if (!isPerson(existing)) {
+            return {
+              kind: 'failed',
+              reason: `only a person can hold a role; ${actorId} is ${existing.actorClass}`,
+              statusCode: 400,
+            };
+          }
+          if (await refusesAsLastAdmin(deps.actorRegistry, { kind: 'set_roles', actorId, roles })) {
+            return LAST_ADMIN_REFUSAL;
+          }
+          // Law E: an admin who cannot sign a mutation is not an admin.
+          // The keypair is ensured before the role is written, so a
+          // failure here leaves the person as they were.
+          let adminSigningKey: { created: boolean; fingerprint: string } | undefined;
+          if (roles.includes(ADMIN_ROLE)) {
+            if (!deps.ensureAdminSigningKeypair) {
+              return {
+                kind: 'failed',
+                reason: 'Admin signing keys are not configured; the admin role cannot be granted',
+                statusCode: 501,
+              };
+            }
+            const status = await deps.ensureAdminSigningKeypair(existing.principalId);
+            adminSigningKey = {
+              created: status.created,
+              fingerprint: fingerprintForPublicKey(status.publicKey),
+            };
+          }
+          await deps.actorRegistry.update(actorId as Uuid, {
+            ...existing,
+            roles: roles as NonEmpty[],
+          });
+          return {
+            kind: 'ok',
+            result: {
+              actorId,
+              roles,
+              ...(adminSigningKey ? { adminSigningKey } : {}),
+              requiresRestart: false,
+            },
+          };
+        } catch (err) {
+          return failureFromError(err);
+        }
+      },
+    })
+  );
+
+  app.post(
+    '/workspace/admin/setup/actors/:actorId/credentials',
+    withAdminMutation<z.infer<typeof CredentialIssueSchema>>(deps, {
+      mutationKind: 'credential_issue',
+      parsePayload: parsePayloadWithZod(CredentialIssueSchema),
+      handler: async (_payload, ctx) => {
+        if (!deps.actorRegistry) {
+          return { kind: 'failed', reason: 'Actor registry not configured', statusCode: 501 };
+        }
+        if (!deps.actorCredentialIssuer) {
+          return {
+            kind: 'failed',
+            reason: 'Sign-in keys are issued by the configured identity provider, not by Nexus',
+            statusCode: 501,
+          };
+        }
+        try {
+          const actorId = String(ctx.req.params['actorId']);
+          const existing = await deps.actorRegistry.get(actorId as Uuid);
+          if (!existing) {
+            return { kind: 'failed', reason: 'Actor ' + actorId + ' not found', statusCode: 404 };
+          }
+          if (!isPerson(existing)) {
+            return {
+              kind: 'failed',
+              reason: `only a person signs in; ${actorId} is ${existing.actorClass}`,
+              statusCode: 400,
+            };
+          }
+          if (existing.enabled === false) {
+            return {
+              kind: 'failed',
+              reason: 'This person is disabled. Enable them before issuing a sign-in key.',
+              statusCode: 409,
+            };
+          }
+          const issued = await deps.actorCredentialIssuer.issue(
+            actorId as Uuid,
+            ctx.auth.principalId as Uuid
+          );
+          // The key is in this response and nowhere else: the ledger
+          // events the wrapper writes carry the mutation kind and ids only.
+          return {
+            kind: 'ok',
+            result: {
+              actorId,
+              credentialId: issued.record.credentialId,
+              issuedAt: issued.record.issuedAt,
+              issuedBy: issued.record.issuedBy,
+              apiKey: issued.apiKey,
+              requiresRestart: false,
+            },
+          };
+        } catch (err) {
+          return failureFromError(err);
+        }
+      },
+    })
+  );
+
+  app.delete(
+    '/workspace/admin/setup/actors/:actorId/credentials/:credentialId',
+    withAdminMutation<Record<string, never>>(deps, {
+      mutationKind: 'credential_revoke',
+      parsePayload: () => ({ ok: true, data: {} as Record<string, never> }),
+      handler: async (_payload, ctx) => {
+        if (!deps.actorCredentialIssuer) {
+          return {
+            kind: 'failed',
+            reason: 'Sign-in keys are issued by the configured identity provider, not by Nexus',
+            statusCode: 501,
+          };
+        }
+        try {
+          const actorId = String(ctx.req.params['actorId']);
+          const credentialId = String(ctx.req.params['credentialId']);
+          const revoked = await deps.actorCredentialIssuer.revoke(
+            actorId as Uuid,
+            credentialId as Uuid
+          );
+          if (!revoked) {
+            return {
+              kind: 'failed',
+              reason: `Actor ${actorId} holds no sign-in key ${credentialId}`,
+              statusCode: 404,
+            };
+          }
+          return { kind: 'ok', result: { actorId, credentialId, revoked: true } };
         } catch (err) {
           return failureFromError(err);
         }
@@ -3403,6 +3674,7 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
         allMailboxes,
         allCompilers,
         allReturnEndpoints,
+        credentials,
       ] = await Promise.all([
         deps.manifestWriter.readEntries(MANIFEST_ENDPOINTS, 'endpoints'),
         readOrEmpty(MANIFEST_CONNECTORS, 'connectors'),
@@ -3415,6 +3687,9 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
         readOrEmpty(MANIFEST_MAILBOXES, 'mailboxes'),
         readOrEmpty(MANIFEST_COMPILERS, 'compilers'),
         readOrEmpty(MANIFEST_RETURN_ENDPOINTS, 'returnEndpoints'),
+        deps.actorCredentialIssuer
+          ? deps.actorCredentialIssuer.list()
+          : Promise.resolve<ActorCredentialView[]>([]),
       ]);
       res.json({
         ok: true,
@@ -3436,6 +3711,13 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
           allMailboxes,
           allCompilers,
           allReturnEndpoints,
+          // AMEND-nexus-admin-people-access §4.4 — who may hold which role,
+          // and who can sign in (metadata only; never a key or a digest).
+          roleCatalog: ROLE_CATALOG,
+          runTypes: RUN_TYPE_KINDS,
+          transitClasses: FIREWALL_TRANSIT_CLASSES,
+          credentials,
+          credentialIssuing: deps.actorCredentialIssuer !== undefined,
         },
       });
     } catch (err) {

@@ -19,7 +19,7 @@ export interface KeyPair {
   publicKey: Base64Url; // Ed25519 public key, 32 bytes base64url
   privateKey: Base64Url; // Ed25519 private key, 32 bytes base64url
   generatedAt: IsoTimestamp;
-  purpose: 'control_plane' | 'approver' | 'dev';
+  purpose: 'control_plane' | 'approver' | 'dev' | 'admin_signing';
 }
 
 /**
@@ -162,3 +162,80 @@ export async function loadWorkspaceJwtSecret(): Promise<string | undefined> {
 }
 
 export { base64urlDecode };
+
+// ─── Admin signing keypairs — outline §S ───────────────────────────────────
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface AdminSigningKeypairStatus {
+  /** True when this call generated the keypair. */
+  readonly created: boolean;
+  readonly publicKey: Base64Url;
+}
+
+async function readJsonIfPresent(filePath: string): Promise<Record<string, unknown> | null> {
+  try {
+    return JSON.parse(await fs.readFile(filePath, 'utf-8')) as Record<string, unknown>;
+  } catch (err) {
+    if ((err as { code?: string }).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/**
+ * Outline §S: every admin principal has a server-side signing keypair at
+ * `<keyDirectory>/admins/<principalId>.keypair.json` (0600) with a
+ * companion `<principalId>.public.json`. This makes sure both exist.
+ *
+ * An existing keypair is never replaced: signatures already made with it
+ * must stay verifiable. A missing public half is rewritten from the
+ * keypair it belongs to. Used when the admin role is granted
+ * (AMEND-nexus-admin-people-access-v0-1-0 Law E) and by the dev bring-up.
+ */
+export async function ensureAdminSigningKeypair(
+  keyDirectory: string,
+  principalId: string
+): Promise<AdminSigningKeypairStatus> {
+  if (!UUID_PATTERN.test(principalId)) {
+    throw new Error('principalId must be a UUID');
+  }
+  const adminsDirectory = path.join(keyDirectory, 'admins');
+  const keypairPath = path.join(adminsDirectory, `${principalId}.keypair.json`);
+  const publicPath = path.join(adminsDirectory, `${principalId}.public.json`);
+  await fs.mkdir(adminsDirectory, { recursive: true });
+
+  const existing = await readJsonIfPresent(keypairPath);
+  let publicKey: Base64Url;
+  let created = false;
+  if (existing) {
+    if (typeof existing['publicKey'] !== 'string' || typeof existing['privateKey'] !== 'string') {
+      throw new Error(`admin signing keypair for ${principalId} is unreadable`);
+    }
+    publicKey = existing['publicKey'];
+  } else {
+    const privateBytes = ed25519.utils.randomPrivateKey();
+    const pair: KeyPair = {
+      publicKey: base64urlEncode(await ed25519.getPublicKeyAsync(privateBytes)),
+      privateKey: base64urlEncode(privateBytes),
+      generatedAt: new Date().toISOString(),
+      purpose: 'admin_signing',
+    };
+    await fs.writeFile(keypairPath, JSON.stringify(pair, null, 2), {
+      encoding: 'utf-8',
+      mode: 0o600,
+      flag: 'wx',
+    });
+    await fs.chmod(keypairPath, 0o600);
+    publicKey = pair.publicKey;
+    created = true;
+  }
+
+  const publicOnly = await readJsonIfPresent(publicPath);
+  if (publicOnly?.['publicKey'] !== publicKey) {
+    await fs.writeFile(publicPath, JSON.stringify({ publicKey }, null, 2), {
+      encoding: 'utf-8',
+      mode: 0o644,
+    });
+  }
+  return { created, publicKey };
+}

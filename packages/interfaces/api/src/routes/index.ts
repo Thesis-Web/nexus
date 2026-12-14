@@ -172,6 +172,13 @@ export function registerAllRoutes(
     // AMEND-nexus-admin-dashboard-full-buildout §3.6/§3.7
     ...(deps.modeSigner !== undefined ? { modeSigner: deps.modeSigner } : {}),
     ...(deps.keyDirectory !== undefined ? { keyDirectory: deps.keyDirectory } : {}),
+    // AMEND-nexus-admin-people-access Laws E, F
+    ...(deps.actorCredentialIssuer !== undefined
+      ? { actorCredentialIssuer: deps.actorCredentialIssuer }
+      : {}),
+    ...(deps.ensureAdminSigningKeypair !== undefined
+      ? { ensureAdminSigningKeypair: deps.ensureAdminSigningKeypair }
+      : {}),
     // F4.1 SigningCouncil — federated mutation aggregator. Required in
     // production for /workspace/admin/signing/* + /workspace/admin/lexicon/*
     // routes (otherwise 501).

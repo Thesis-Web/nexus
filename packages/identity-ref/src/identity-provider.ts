@@ -32,6 +32,10 @@ export class ReferenceIdentityAdapter implements IdentityProviderInterface {
   async resolveIdentity(actorIdentifier: NonEmpty): Promise<IdentityClaims | null> {
     const actor = await this.actorStore.get(actorIdentifier);
     if (!actor) return null;
+    // AMEND-nexus-admin-people-access Law I: a disabled actor has no
+    // identity. The workspace session check and Gate 01 both resolve
+    // identity on every request, so disabling takes effect at once.
+    if (actor.enabled === false) return null;
 
     const principal = await this.principalStore.get(actor.principalId);
     if (!principal) return null;

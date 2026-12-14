@@ -25,6 +25,7 @@ export { validateActionSchema } from './security/ingress-validator.js';
 // §20 — Identity registries
 export { SqliteActorRegistry } from './identity/actor-registry.js';
 export { SqlitePrincipalRegistry } from './identity/principal-registry.js';
+export { SqliteActorCredentialStore } from './identity/actor-credential-store.js';
 export { SqliteApproverRegistry } from './identity/approver-registry.js';
 export { SqliteSessionStore } from './identity/session-store.js';
 export { SqliteDelegationStore, nextSequence } from './identity/delegation-store.js';

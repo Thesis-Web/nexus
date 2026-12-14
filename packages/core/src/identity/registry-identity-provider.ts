@@ -41,6 +41,8 @@ export class RegistryBackedIdentityProvider implements IdentityProviderInterface
   async resolveIdentity(actorIdentifier: NonEmpty): Promise<IdentityClaims | null> {
     const actor = await this.actorRegistry.get(actorIdentifier);
     if (!actor) return null;
+    // AMEND-nexus-admin-people-access Law I: a disabled actor has no identity.
+    if (actor.enabled === false) return null;
 
     const principal = await this.principalRegistry.get(actor.principalId);
     if (!principal) return null;

@@ -429,6 +429,18 @@ export interface ApiDependencies {
   /** Override the keys/ directory (admin-key uploads). Defaults to 'keys/'. */
   keyDirectory?: string;
 
+  // ── AMEND-nexus-admin-people-access-v0-1-0 ───────────────────────────────
+  /**
+   * Law F — issues and revokes sign-in keys. Wired only when the identity
+   * provider is the reference adapter; otherwise the credential routes
+   * answer 501.
+   */
+  actorCredentialIssuer?: import('@nexus/contracts').ActorCredentialIssuer;
+  /** Law E — ensures an admin principal's signing keypair (outline §S). */
+  ensureAdminSigningKeypair?: (
+    principalId: string
+  ) => Promise<{ readonly created: boolean; readonly publicKey: string }>;
+
   // ── F4.1 SigningCouncil — federated mutation aggregator ─────────────────
   /**
    * Baked SigningCouncilPort. Plug-in admin-writer routes call into this

@@ -104,6 +104,26 @@ export function initializeSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_pending_approvals_status  ON pending_approvals(status);
     CREATE INDEX IF NOT EXISTS idx_pending_approvals_expires ON pending_approvals(expires_at);
   `);
+  ensureActorCredentialsTable(db);
+}
+
+/**
+ * AMEND-nexus-admin-people-access-v0-1-0 §2 Law F — sign-in credentials
+ * issued from the dashboard. `key_digest` is the SHA-256 of the key; the
+ * key itself is never stored. Created from both `initializeSchema` (fresh
+ * install) and `migrateSchema` (a database that predates the table).
+ */
+function ensureActorCredentialsTable(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS actor_credentials (
+      credential_id TEXT PRIMARY KEY,
+      actor_id      TEXT NOT NULL,
+      key_digest    TEXT NOT NULL UNIQUE,
+      issued_at     TEXT NOT NULL,
+      issued_by     TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_actor_credentials_actor ON actor_credentials(actor_id);
+  `);
 }
 
 /**
@@ -150,6 +170,8 @@ export function migrateSchema(db: Database.Database): void {
   if (!pNames.has('oct_level')) {
     db.exec('ALTER TABLE principals ADD COLUMN oct_level TEXT DEFAULT NULL');
   }
+
+  ensureActorCredentialsTable(db);
 }
 
 export function openDatabase(dbPath: string): Database.Database {

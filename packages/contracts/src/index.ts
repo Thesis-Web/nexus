@@ -12,5 +12,6 @@ export * from './interfaces/index.js';
 export * from './utils/time.js';
 export * from './utils/helpers.js';
 export * from './utils/connector-configuration.js';
+export * from './utils/role-guard.js';
 export * from './lexicon/index.js';
 export * from './externals/index.js';

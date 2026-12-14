@@ -16,7 +16,9 @@ import {
   loadAdminToken,
   loadControlPlaneKey,
   SqliteActorRegistry,
+  SqliteActorCredentialStore,
   SqlitePrincipalRegistry,
+  ensureAdminSigningKeypair,
   SqliteSessionStore,
   SqliteDelegationStore,
   SqlitePendingApprovalStore,
@@ -118,6 +120,9 @@ export type WorkspaceApiDeps = Partial<
     // adapter so admin-writer routes can persist API keys without giving
     // Layer 7 a read-side handle on the values.
     | 'secretWriter'
+    // ── AMEND-nexus-admin-people-access Law F ──
+    // Present only when the identity provider is the reference adapter.
+    | 'actorCredentialIssuer'
   >
 >;
 
@@ -134,6 +139,8 @@ export interface WorkspaceBootstrapCoreDeps {
   delegationStore: ApiDependencies['delegationStore'];
   ledgerBackend: ApiDependencies['ledgerBackend'];
   runLedgerWriter: ApiDependencies['runLedgerWriter'];
+  /** AMEND-nexus-admin-people-access Law F — digests of issued sign-in keys. */
+  actorCredentialStore: import('@nexus/contracts').ActorCredentialStore;
   db: import('better-sqlite3').Database;
 }
 
@@ -411,6 +418,10 @@ export async function cmdServe(opts: ServeOptions): Promise<void> {
     adminMutationNonceStore,
     infraRunIdNamespace,
     keyDirectory,
+    // AMEND-nexus-admin-people-access Law E — granting the admin role
+    // ensures that principal's signing keypair under keys/admins/.
+    ensureAdminSigningKeypair: (principalId: string) =>
+      ensureAdminSigningKeypair(keyDirectory, principalId),
     // §4.1 — best-effort: report any admin signing keypair as present.
     // The dashboard panel uses this to show the fallback CLI-instructions
     // block when missing; per-principal checking happens inside ModeSigner.
@@ -442,6 +453,9 @@ export async function cmdServe(opts: ServeOptions): Promise<void> {
       delegationStore: baseDeps.delegationStore,
       ledgerBackend: baseDeps.ledgerBackend,
       runLedgerWriter: baseDeps.runLedgerWriter,
+      // AMEND-nexus-admin-people-access Law F — digests of the sign-in
+      // keys issued from the dashboard live beside the registries.
+      actorCredentialStore: new SqliteActorCredentialStore(db),
       db,
     });
     console.log('[serve] Workspace deps resolved');
