@@ -28,7 +28,6 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { WebSocketServer } from 'ws';
 import path from 'node:path';
-import fs from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 import type {
   ActorRegistry,
@@ -88,6 +87,7 @@ import type {
   InfraRunIdNamespace,
 } from '@nexus/contracts';
 import { registerAllRoutes } from './routes/index.js';
+import { registerPageRoutes, registerSpaFallback } from './page-routes.js';
 // Re-export the SSE fanout helpers so the composition root can wrap its
 // RunLedgerWriter without reaching past @nexus/api's public surface.
 export { subscribeToRun, broadcastRunEvent, wrapWriterWithFanout } from './routes/run-event-bus.js';
@@ -504,19 +504,18 @@ export function createApiServer(deps: ApiDependencies): {
     next();
   }
 
+  // ── The page's own addresses — before the guarded API (SCOPE-A01) ────────
+  // See page-routes.ts: GET /admin is the dashboard's address and must not
+  // be answered by the bearer guard on the legacy /admin/* API prefix.
+  const distPath = path.join(process.cwd(), 'packages', 'workspace-ref', 'dist');
+  registerPageRoutes(app, distPath);
+
   // ── Register all routes from routes/ directory (BS-D2-004, EXT-12) ──────
   registerAllRoutes(app, deps, { currentPolicy: null }, adminAuth);
 
   // ── Static serving — after all API routes [blueprint §2.2] ────────────────
   // Order: API routes → static assets → SPA fallback (LAST)
-  const distPath = path.join(process.cwd(), 'packages', 'workspace-ref', 'dist');
-  if (fs.existsSync(distPath)) {
-    app.use(express.static(distPath));
-    // SPA fallback — catches unmatched GET requests for client-side routing
-    app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
-  }
+  registerSpaFallback(app, distPath);
 
   // ── Server start ──────────────────────────────────────────────────────────
   function startServer(port: number = 7701): void {
