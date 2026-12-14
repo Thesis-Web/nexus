@@ -725,6 +725,13 @@ Two distinct surfaces sharing one component (and one governance regime):
 - **DROPS / WRITES**: Connector result → NXS → mailbox.
 - **FORBIDDEN**: Acting outside registered scope. Calling other
   connectors. Holding state across runs.
+- **SETUP STATE** (AMEND-nexus-admin-connector-wiring-v0-1-0): each
+  connector is `ready` or `needs_setup`. A connector whose configuration
+  is invalid or whose secret does not resolve is not constructed; the
+  platform still starts and NXS denies actions to that system at Gate 06.
+  The connector type's factory owns the configuration shape; the admin
+  dashboard, the admin writer and the composition root read it from
+  there. No fallback credential exists.
 
 ### N. Manifest Manifold (BAKED)
 

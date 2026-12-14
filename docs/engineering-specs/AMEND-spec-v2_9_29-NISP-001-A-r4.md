@@ -380,8 +380,21 @@ export interface ConnectorFactory {
    * Connector lifetime ownership follows the same pattern as IdentityProviderFactory.
    */
   create(configuration: Record<string, unknown>): Promise<Connector>;
+
+  /**
+   * AMENDED by AMEND-nexus-admin-connector-wiring-v0-1-0 §3 (Law 1).
+   * The one statement of what a manifest entry of this type may configure:
+   * a field list (key, label, kind, required, default, bounds, options)
+   * and a parser built on it. Read by the composition root (to build the
+   * connector), the admin writer (to refuse an invalid entry before it is
+   * signed) and the admin dashboard (to generate the add / edit form).
+   * Optional: a type that takes no configuration publishes none.
+   */
+  readonly configuration?: ConnectorConfigurationContract<unknown>;
 }
 ```
+
+> **Amended (AMEND-nexus-admin-connector-wiring-v0-1-0, Laws 1–3).** "Validating its own configuration shape" is now done through `configuration` above, not inside `create()`. An entry whose configuration does not parse, or whose secret reference does not resolve, is no longer a fail-closed startup error: the connector is not constructed, its status is `needs_setup`, the platform starts, and Gate 06 denies actions aimed at its system (`connector_not_registered`). The manifest's signature, schema and `connectorType` registration checks (§12.3.48) remain fail-closed at startup. The admin writer applies those same checks, plus the factory's contract, to an entry before signing it.
 
 `Connector` is the existing connector contract defined in `packages/contracts/src/interfaces/connector.ts` (per blueprint §35.1 + connectors domain). Referenced here by relative path; this amendment does NOT modify its definition.
 
