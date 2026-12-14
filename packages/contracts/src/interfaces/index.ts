@@ -714,6 +714,14 @@ export interface PrincipalRegistry {
   update(principalId: Uuid, principal: Principal): Promise<void>;
   /** List all registered principals (admin/dashboard surfaces). */
   list(): Promise<Principal[]>;
+  /**
+   * Remove a principal nothing refers to. Rejects with `statusCode: 409`
+   * and a `has_history` message while an actor is bound to it or runs,
+   * sessions or delegations refer to it: such a record is kept
+   * (AMEND-nexus-admin-people-access-v0-1-0 Law J). Optional: a registry
+   * backed by an enterprise directory does not delete from here.
+   */
+  delete?(principalId: Uuid): Promise<void>;
 }
 
 export interface Approver {
@@ -764,6 +772,7 @@ export type AdminMutationKind =
   // persona's allowedSystems is a principal_update, not a seed-script edit.
   | 'principal_register'
   | 'principal_update'
+  | 'principal_deregister'
   // ── People & Access (AMEND-nexus-admin-people-access-v0-1-0) ──────────────
   // Roles and sign-in credentials decide who can open the dashboard and who
   // can sign in at all; each write is its own signed, ledgered mutation.

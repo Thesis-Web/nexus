@@ -16,6 +16,7 @@ import type {
   ElevatedAuthVerifyRequest,
   ElevatedSession,
   ElevatedSessionStatus,
+  ElevatedAuthMethod,
   ElevatedCredentialVerifier,
   Uuid,
   IsoTimestamp,
@@ -70,7 +71,20 @@ export class ReferenceElevatedAuthProvider implements ElevatedAuthProvider {
     this.credentialVerifier = opts.credentialVerifier;
   }
 
+  /** AMEND-nexus-admin-people-access Law G — what the verifier can check. */
+  supportedMethods(): readonly ElevatedAuthMethod[] | undefined {
+    return this.credentialVerifier.supportedMethods;
+  }
+
   async challenge(input: ElevatedAuthChallengeRequest): Promise<ElevatedAuthChallenge> {
+    // A challenge for a method the verifier cannot check could never be
+    // answered; refuse it here instead of after the person has typed.
+    const supported = this.supportedMethods();
+    if (supported !== undefined && !supported.includes(input.method)) {
+      throw new Error(
+        `Unsupported method '${input.method}' (supported: ${supported.join(', ') || 'none'})`
+      );
+    }
     const challengeId = randomUUID() as Uuid;
     const expiresAt = addSeconds(nowIso(), CHALLENGE_EXPIRY_SECONDS);
 
@@ -162,6 +176,14 @@ export class ReferenceElevatedAuthProvider implements ElevatedAuthProvider {
     });
 
     return session;
+  }
+
+  /** AMEND-nexus-admin-people-access Law H — end a session now, principal-bound. */
+  async revokeSession(elevatedSessionId: Uuid, principalId: string): Promise<boolean> {
+    const row = this.sessionStore.get(elevatedSessionId);
+    if (!row || row.closed || row.principal_id !== principalId) return false;
+    this.sessionStore.close(elevatedSessionId, 'signed_out');
+    return true;
   }
 
   /** §2.4 AMENDED: validateSession requires principalId (principal-bound). */

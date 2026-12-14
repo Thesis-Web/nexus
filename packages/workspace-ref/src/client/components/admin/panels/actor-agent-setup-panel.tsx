@@ -15,7 +15,14 @@ import {
 import { ACTORS_AGENTS_PLACEHOLDER } from '../placeholder/placeholder-data.js';
 import type { DashboardSurfaceStatus } from '@nexus/contracts';
 import { PanelChrome } from './_panel-chrome.js';
-import { addActor, deleteActor, updateActor } from '../../../admin-writer-api.js';
+import {
+  addActor,
+  deleteActor,
+  updateActor,
+  type WriterIssue,
+  type WriterResponse,
+} from '../../../admin-writer-api.js';
+import { isPersonActor, systemOptionsFromConnectors } from './people-access-model.js';
 import type { AdminCatalog, AdminCatalogActorEntry } from '../../../admin-catalog-api.js';
 
 interface Props {
@@ -106,6 +113,16 @@ function entryToDraft(entry: AdminCatalogActorEntry): DraftActor {
 interface Feedback {
   type: 'success' | 'error' | 'info';
   msg: string;
+  /** Every reason the server refused the write, as sent. */
+  details?: readonly WriterIssue[];
+}
+
+function refusal<T>(res: WriterResponse<T>, fallback: string): Feedback {
+  return {
+    type: 'error',
+    msg: res.error ?? fallback,
+    ...(res.details !== undefined ? { details: res.details } : {}),
+  };
 }
 
 const REVIEW_CADENCES: readonly string[] = ['quarterly', 'annual', 'monthly', 'on-change'];
@@ -129,11 +146,17 @@ export function ActorAgentSetupPanel({
   const canWrite = !!elevatedSessionId;
   const registrarPrincipalId = adminPrincipalId ?? '';
 
+  // People are listed and made on the People & Access page, where a person's
+  // principal and actor are written together (AMEND-nexus-admin-people-access
+  // Law C). This panel is for agents and automations.
   const entries: readonly AdminCatalogActorEntry[] = useMemo(() => {
-    if (catalog?.allActors) return catalog.allActors;
     // Fallback to projection-supplied entries when catalog hasn't loaded yet —
     // the projection's actor entries are shaped the same as catalog actors.
-    return (surface.currentConfiguredValue['entries'] as AdminCatalogActorEntry[]) ?? [];
+    const all =
+      catalog?.allActors ??
+      (surface.currentConfiguredValue['entries'] as AdminCatalogActorEntry[] | undefined) ??
+      [];
+    return all.filter(actor => !isPersonActor(actor));
   }, [catalog, surface]);
 
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
@@ -173,22 +196,22 @@ export function ActorAgentSetupPanel({
   }, [selectedId, editing]);
 
   // Catalog-driven option lists (with safe fallbacks).
-  const actorClassOptions = catalog?.actorClasses ?? [
-    { id: 'SUPERVISED_AGENT', label: 'SUPERVISED_AGENT' },
-    { id: 'HUMAN', label: 'HUMAN' },
-  ];
+  const actorClassOptions = (
+    catalog?.actorClasses ?? [{ id: 'SUPERVISED_AGENT', label: 'SUPERVISED_AGENT' }]
+  ).filter(option => !isPersonActor({ actorClass: option.id }));
   const octOptions = catalog?.octLevels ?? [];
   const riskOptions = useMemo(() => {
     const list = catalog?.riskTiers ?? [];
     return [...list].sort((a, b) => a.order - b.order);
   }, [catalog]);
   const capabilityOptions = catalog?.capabilityIds ?? [];
-  const systemOptions = useMemo(() => {
-    const fromConnectors = (catalog?.allConnectors ?? [])
-      .map(c => (typeof c['connectorId'] === 'string' ? c['connectorId'] : ''))
-      .filter(Boolean);
-    return Array.from(new Set(['*', 'stub', ...fromConnectors]));
-  }, [catalog]);
+  // The systems an agent can be allowed are those the saved connectors
+  // serve — not connector ids, and never the wildcard, which no allow-list
+  // accepts. A system an agent already holds stays offered (see ActorForm).
+  const systemOptions = useMemo(
+    () => systemOptionsFromConnectors(catalog?.allConnectors ?? []),
+    [catalog]
+  );
 
   // ── Mutation handlers ──────────────────────────────────────────────────
   function validate(draft: DraftActor): string | null {
@@ -250,7 +273,7 @@ export function ActorAgentSetupPanel({
       setAddDraft(emptyDraft(catalog, registrarPrincipalId));
       onCatalogReload();
     } else {
-      setFeedback({ type: 'error', msg: res.error ?? 'Failed to register actor' });
+      setFeedback(refusal(res, 'Failed to register agent'));
     }
   }
 
@@ -301,7 +324,7 @@ export function ActorAgentSetupPanel({
       setEditing(null);
       onCatalogReload();
     } else {
-      setFeedback({ type: 'error', msg: res.error ?? 'Failed to update actor' });
+      setFeedback(refusal(res, 'Failed to update agent'));
     }
   }
 
@@ -319,7 +342,7 @@ export function ActorAgentSetupPanel({
       });
       onCatalogReload();
     } else {
-      setFeedback({ type: 'error', msg: res.error ?? 'Failed to toggle agent' });
+      setFeedback(refusal(res, 'Failed to change agent'));
     }
   }
 
@@ -336,7 +359,7 @@ export function ActorAgentSetupPanel({
       setEditing(null);
       onCatalogReload();
     } else {
-      setFeedback({ type: 'error', msg: res.error ?? 'Failed to delete agent' });
+      setFeedback(refusal(res, 'Failed to delete agent'));
     }
   }
 
@@ -349,7 +372,16 @@ export function ActorAgentSetupPanel({
       )}
       {feedback && (
         <div className={`nx-admin-panel__feedback nx-admin-panel__feedback--${feedback.type}`}>
-          {feedback.msg}
+          <p>{feedback.msg}</p>
+          {feedback.details !== undefined && feedback.details.length > 0 && (
+            <ul>
+              {feedback.details.map(issue => (
+                <li key={`${issue.path}|${issue.message}`}>
+                  {issue.path}: {issue.message}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 
@@ -447,18 +479,18 @@ export function ActorAgentSetupPanel({
               setAddDraft(emptyDraft(catalog, registrarPrincipalId));
             }}
           >
-            {showAddForm ? 'Close add form' : '+ Add actor / agent'}
+            {showAddForm ? 'Close add form' : '+ Add agent'}
           </button>
         ) : (
           <button type="button" className="nx-admin-btn" disabled title="Elevated session required">
-            + Add actor / agent
+            + Add agent
           </button>
         )}
       </div>
 
       {showAddForm && canWrite && (
         <div className="nx-admin-endpoint-form-card">
-          <h4 className="nx-admin-endpoint-form-card__title">Register new actor / agent</h4>
+          <h4 className="nx-admin-endpoint-form-card__title">Register new agent</h4>
           <ActorForm
             mode="add"
             draft={addDraft}
@@ -474,7 +506,7 @@ export function ActorAgentSetupPanel({
               setShowAddForm(false);
               setAddDraft(emptyDraft(catalog, registrarPrincipalId));
             }}
-            submitLabel="Register actor"
+            submitLabel="Register agent"
           />
         </div>
       )}
@@ -636,7 +668,7 @@ function ActorForm({
           Allowed systems ({draft.allowedSystems.length} selected)
         </legend>
         <div className="nx-admin-endpoint-form__chips">
-          {systemOptions.map(s => (
+          {[...new Set([...systemOptions, ...draft.allowedSystems])].map(s => (
             <label key={s} className="nx-admin-endpoint-form__chip">
               <input
                 type="checkbox"

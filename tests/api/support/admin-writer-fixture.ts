@@ -263,6 +263,14 @@ export function createMockPrincipalRegistry(): PrincipalRegistry & {
     async register(principal: Principal): Promise<void> {
       principals.set(principal.principalId, principal);
     },
+    async update(principalId: Uuid, principal: Principal): Promise<void> {
+      principals.set(principalId, principal);
+    },
+    async delete(principalId: Uuid): Promise<void> {
+      if (!principals.delete(principalId)) {
+        throw new Error(`Principal ${principalId} not found`);
+      }
+    },
     async list(): Promise<Principal[]> {
       return [...principals.values()];
     },

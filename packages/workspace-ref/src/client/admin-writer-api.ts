@@ -134,6 +134,97 @@ export async function deleteActor(
   );
 }
 
+// ── Surface 2a: People & Access (AMEND-nexus-admin-people-access-v0-1-0) ────
+
+export interface PrincipalWriteResult {
+  principalId: string;
+}
+
+export async function addPrincipal(
+  elevatedSessionId: string,
+  payload: Record<string, unknown>
+): Promise<WriterResponse<PrincipalWriteResult>> {
+  return writerFetch('/workspace/admin/principals', elevatedSessionId, 'POST', payload);
+}
+
+export async function updatePrincipal(
+  elevatedSessionId: string,
+  principalId: string,
+  payload: Record<string, unknown>
+): Promise<WriterResponse<PrincipalWriteResult>> {
+  return writerFetch(
+    `/workspace/admin/principals/${encodeURIComponent(principalId)}`,
+    elevatedSessionId,
+    'PUT',
+    payload
+  );
+}
+
+/** Removes the record of a person nobody acts as; refused (409) if it has history. */
+export async function removePrincipal(
+  elevatedSessionId: string,
+  principalId: string
+): Promise<WriterResponse<{ principalId: string; deleted: boolean }>> {
+  return writerFetch(
+    `/workspace/admin/principals/${encodeURIComponent(principalId)}`,
+    elevatedSessionId,
+    'DELETE'
+  );
+}
+
+export interface ActorRolesWriteResult {
+  actorId: string;
+  roles: readonly string[];
+  /** Present when the admin role was granted (signing keypair ensured). */
+  adminSigningKey?: { created: boolean; fingerprint: string };
+}
+
+export async function setActorRoles(
+  elevatedSessionId: string,
+  actorId: string,
+  roles: readonly string[]
+): Promise<WriterResponse<ActorRolesWriteResult>> {
+  return writerFetch(
+    `/workspace/admin/setup/actors/${encodeURIComponent(actorId)}/roles`,
+    elevatedSessionId,
+    'PUT',
+    { roles }
+  );
+}
+
+/** The one response that carries a sign-in key. It is not retrievable again. */
+export interface IssuedCredentialResult {
+  actorId: string;
+  credentialId: string;
+  issuedAt: string;
+  issuedBy: string;
+  apiKey: string;
+}
+
+export async function issueActorCredential(
+  elevatedSessionId: string,
+  actorId: string
+): Promise<WriterResponse<IssuedCredentialResult>> {
+  return writerFetch(
+    `/workspace/admin/setup/actors/${encodeURIComponent(actorId)}/credentials`,
+    elevatedSessionId,
+    'POST',
+    {}
+  );
+}
+
+export async function revokeActorCredential(
+  elevatedSessionId: string,
+  actorId: string,
+  credentialId: string
+): Promise<WriterResponse<{ actorId: string; credentialId: string; revoked: boolean }>> {
+  return writerFetch(
+    `/workspace/admin/setup/actors/${encodeURIComponent(actorId)}/credentials/${encodeURIComponent(credentialId)}`,
+    elevatedSessionId,
+    'DELETE'
+  );
+}
+
 // ── Surface 3: Connectors ───────────────────────────────────────────────────
 
 export interface ConnectorWriteResult {

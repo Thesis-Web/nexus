@@ -547,6 +547,10 @@ export function registerWorkspaceRoutes(app: Express, deps: Partial<WorkspaceRou
         principalId: res.locals['principalId'] ?? null,
         workspaceAuthSessionId: res.locals['workspaceAuthSessionId'] ?? null,
         expiresAt: res.locals['expiresAt'] ?? null,
+        // AMEND-nexus-admin-people-access Law G — how this deployment's
+        // identity provider lets a person re-authenticate; null when it
+        // does not say.
+        elevatedAuthMethods: deps.elevatedAuthProvider?.supportedMethods?.() ?? null,
         claims: claims
           ? {
               roleAssignments: claims.roleAssignments,
@@ -1401,6 +1405,47 @@ export function registerWorkspaceRoutes(app: Express, deps: Partial<WorkspaceRou
       }
     } catch (err) {
       res.status(400).json({ ok: false, error: san(err) });
+    }
+  });
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // POST /workspace/auth/logout — end the session on the server
+  // AMEND-nexus-admin-people-access-v0-1-0 Law H. The JWT middleware above
+  // has verified the session; this revokes it, so the token stops working
+  // although it has not expired, and ends the elevated session if one is
+  // presented (X-Elevated-Session header, as everywhere else).
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  app.post('/workspace/auth/logout', async (req: Request, res: Response) => {
+    if (!deps.workspaceSessionStore) {
+      res.status(501).json({ ok: false, error: 'Workspace auth not configured' });
+      return;
+    }
+    try {
+      const principalId = res.locals['principalId'] as string;
+      const elevatedSessionId = req.headers['x-elevated-session'] as string | undefined;
+      const elevatedSessionClosed =
+        elevatedSessionId !== undefined && deps.elevatedAuthProvider?.revokeSession !== undefined
+          ? await deps.elevatedAuthProvider.revokeSession(elevatedSessionId as Uuid, principalId)
+          : false;
+      if (elevatedSessionClosed && deps.runLedgerWriter) {
+        await deps.runLedgerWriter.writeEvent({
+          runId: randomUUID() as Uuid,
+          eventType: 'workspace_vault_session_closed',
+          timestamp: nowIso(),
+          actorId: null,
+          detail: {
+            principalId,
+            elevatedSessionId,
+            reason: 'signed_out',
+            closedAt: nowIso(),
+          },
+        });
+      }
+      await deps.workspaceSessionStore.revoke(res.locals['workspaceAuthSessionId'] as Uuid);
+      res.json({ ok: true, data: { signedOut: true, elevatedSessionClosed } });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: san(err) });
     }
   });
 

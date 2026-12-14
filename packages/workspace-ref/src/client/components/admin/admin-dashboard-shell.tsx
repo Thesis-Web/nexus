@@ -20,6 +20,7 @@ import type { DashboardSetupStatusResponse, DashboardSurfaceStatus } from '@nexu
 
 // Per-surface panels (Claude B turn 04)
 import { IdentityProviderSetupPanel } from './panels/identity-provider-setup-panel.js';
+import { PeopleAccessPanel } from './panels/people-access-panel.js';
 import { ActorAgentSetupPanel } from './panels/actor-agent-setup-panel.js';
 import { ConnectorSetupPanel } from './panels/connector-setup-panel.js';
 import { ModelEndpointSetupPanel } from './panels/model-endpoint-setup-panel.js';
@@ -94,14 +95,24 @@ function renderSurface(
         />
       );
     case 'actors_agents':
+      // AMEND-nexus-admin-people-access §5 — people first (principal, actor,
+      // roles, sign-in key on one page), then agents and automations.
       return (
-        <ActorAgentSetupPanel
-          {...(data ? { data } : {})}
-          elevatedSessionId={elevatedSessionId}
-          adminPrincipalId={adminPrincipalId}
-          {...(catalog ? { catalog } : {})}
-          onCatalogReload={onCatalogReload}
-        />
+        <>
+          <PeopleAccessPanel
+            elevatedSessionId={elevatedSessionId}
+            adminPrincipalId={adminPrincipalId}
+            {...(catalog ? { catalog } : {})}
+            onCatalogReload={onCatalogReload}
+          />
+          <ActorAgentSetupPanel
+            {...(data ? { data } : {})}
+            elevatedSessionId={elevatedSessionId}
+            adminPrincipalId={adminPrincipalId}
+            {...(catalog ? { catalog } : {})}
+            onCatalogReload={onCatalogReload}
+          />
+        </>
       );
     case 'connectors_targets':
       return (

@@ -12,13 +12,25 @@ interface Props {
   principalId: string;
   onSuccess: (elevatedSessionId: string) => void;
   onCancel: () => void;
+  /**
+   * The methods the identity provider can check, from /workspace/me
+   * (AMEND-nexus-admin-people-access Law G). Absent: the provider does not
+   * say, and both built-in methods are offered.
+   */
+  methods?: readonly string[] | undefined;
 }
 
-type Method = 'password_reauth' | 'api_key_reauth';
 type Phase = 'idle' | 'challenging' | 'awaiting_response' | 'verifying';
 
-export function AdminReauthGate({ principalId, onSuccess, onCancel }: Props) {
-  const [method, setMethod] = useState<Method>('password_reauth');
+const BUILT_IN_METHODS: readonly string[] = ['password_reauth', 'api_key_reauth'];
+const METHOD_LABELS: Readonly<Record<string, string>> = {
+  password_reauth: 'Password',
+  api_key_reauth: 'API key',
+};
+
+export function AdminReauthGate({ principalId, onSuccess, onCancel, methods }: Props) {
+  const offered = methods ?? BUILT_IN_METHODS;
+  const [method, setMethod] = useState<string>(offered[0] ?? '');
   const [phase, setPhase] = useState<Phase>('idle');
   const [challengeId, setChallengeId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<string>('');
@@ -65,13 +77,30 @@ export function AdminReauthGate({ principalId, onSuccess, onCancel }: Props) {
           Principal: <code>{principalId || '(unknown)'}</code>
         </p>
 
-        {phase === 'idle' && (
+        {phase === 'idle' && offered.length === 0 && (
+          <>
+            <p className="nx-admin-reauth-gate__error" role="alert">
+              This deployment&apos;s identity provider offers no way to re-authenticate, so the
+              admin dashboard cannot be opened.
+            </p>
+            <div className="nx-admin-reauth-gate__actions">
+              <button type="button" onClick={onCancel}>
+                Cancel
+              </button>
+            </div>
+          </>
+        )}
+
+        {phase === 'idle' && offered.length > 0 && (
           <>
             <label>
               Method:{' '}
-              <select value={method} onChange={e => setMethod(e.target.value as Method)}>
-                <option value="password_reauth">Password</option>
-                <option value="api_key_reauth">API key</option>
+              <select value={method} onChange={e => setMethod(e.target.value)}>
+                {offered.map(option => (
+                  <option key={option} value={option}>
+                    {METHOD_LABELS[option] ?? option}
+                  </option>
+                ))}
               </select>
             </label>
             <div className="nx-admin-reauth-gate__actions">

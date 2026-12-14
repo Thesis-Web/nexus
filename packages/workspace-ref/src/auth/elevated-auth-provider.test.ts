@@ -195,3 +195,81 @@ describe('ReferenceElevatedAuthProvider — credential verifier wiring', () => {
 // Used only to keep the import for IsoTimestamp/NonEmpty in scope when
 // tests refer to them via session shape (avoids unused-import lint).
 type _Refs = IsoTimestamp | NonEmpty;
+
+describe('ReferenceElevatedAuthProvider — the methods it offers (people-access Law G)', () => {
+  const declaring = (methods: readonly ElevatedAuthMethod[]): ElevatedCredentialVerifier => ({
+    supportedMethods: methods,
+    async verify(): Promise<boolean> {
+      return true;
+    },
+  });
+
+  it('reports the methods its verifier can check', async () => {
+    const provider = new ReferenceElevatedAuthProvider({
+      credentialVerifier: declaring(['api_key_reauth']),
+      dbPath: await tmpDbPath(),
+    });
+    expect(provider.supportedMethods()).toEqual(['api_key_reauth']);
+  });
+
+  it('reports nothing when the verifier does not say', async () => {
+    const provider = new ReferenceElevatedAuthProvider({
+      credentialVerifier: makeVerifier(true).verifier,
+      dbPath: await tmpDbPath(),
+    });
+    expect(provider.supportedMethods()).toBeUndefined();
+  });
+
+  it('refuses a challenge for a method that can never verify', async () => {
+    const provider = new ReferenceElevatedAuthProvider({
+      credentialVerifier: declaring(['api_key_reauth']),
+      dbPath: await tmpDbPath(),
+    });
+    await expect(
+      provider.challenge({ principalId: PRINCIPAL, method: 'password_reauth' })
+    ).rejects.toThrow("Unsupported method 'password_reauth' (supported: api_key_reauth)");
+    await expect(
+      provider.challenge({ principalId: PRINCIPAL, method: 'api_key_reauth' })
+    ).resolves.toMatchObject({ method: 'api_key_reauth' });
+  });
+});
+
+describe('ReferenceElevatedAuthProvider — ending a session (people-access Law H)', () => {
+  async function elevated(): Promise<{ provider: ReferenceElevatedAuthProvider; id: Uuid }> {
+    const provider = new ReferenceElevatedAuthProvider({
+      credentialVerifier: makeVerifier(true).verifier,
+      dbPath: await tmpDbPath(),
+    });
+    const challenge = await provider.challenge({
+      principalId: PRINCIPAL,
+      method: 'api_key_reauth',
+    });
+    const session = await provider.verify({
+      challengeId: challenge.challengeId,
+      principalId: PRINCIPAL,
+      method: 'api_key_reauth',
+      response: 'the-key',
+    });
+    return { provider, id: session.elevatedSessionId };
+  }
+
+  it('revokes the session at once', async () => {
+    const { provider, id } = await elevated();
+    expect((await provider.validateSession(id, PRINCIPAL)).valid).toBe(true);
+    expect(await provider.revokeSession(id, PRINCIPAL)).toBe(true);
+    expect((await provider.validateSession(id, PRINCIPAL)).valid).toBe(false);
+  });
+
+  it("does not revoke another principal's session", async () => {
+    const { provider, id } = await elevated();
+    expect(await provider.revokeSession(id, '00000000-0000-4000-a000-0000000000ff')).toBe(false);
+    expect((await provider.validateSession(id, PRINCIPAL)).valid).toBe(true);
+  });
+
+  it('answers false for a session that does not exist', async () => {
+    const { provider } = await elevated();
+    expect(
+      await provider.revokeSession('00000000-0000-4000-a000-00000000dead' as Uuid, PRINCIPAL)
+    ).toBe(false);
+  });
+});

@@ -12,7 +12,9 @@
 import { useState, useEffect, useCallback } from 'react';
 import { vaultSessionStatus } from '../api.js';
 
-const STORAGE_KEY = 'nexus_ws_elev_sid';
+/** Where the elevated session id is kept for this tab. Sign-out clears it. */
+export const ELEVATED_SESSION_STORAGE_KEY = 'nexus_ws_elev_sid';
+const STORAGE_KEY = ELEVATED_SESSION_STORAGE_KEY;
 const POLL_INTERVAL_MS = 30_000;
 
 export interface ElevatedSessionState {

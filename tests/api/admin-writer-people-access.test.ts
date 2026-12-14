@@ -518,3 +518,82 @@ describe('People & Access — one envelope for principal and actor (Law C)', () 
     expect(agent.status).toBe(400);
   });
 });
+
+describe('People & Access — records with history are kept (Law J)', () => {
+  let h: Harness;
+  beforeEach(async () => {
+    h = await startHarness();
+  });
+  afterEach(() => {
+    h.server.close();
+  });
+
+  const hasHistory = (): Error =>
+    Object.assign(new Error('has_history: runs or delegations refer to this record'), {
+      statusCode: 409,
+    });
+
+  it("does not revoke a person's keys when the person cannot be removed", async () => {
+    const issued = await call(h, 'POST', credentialsPath(USER_AID), {});
+    h.app.actorRegistry.delete = async () => {
+      throw hasHistory();
+    };
+    const res = await call(h, 'DELETE', `/workspace/admin/setup/actors/${USER_AID}`);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain('has_history');
+    expect(
+      await h.authProvider.validate({
+        type: 'api_key',
+        value: String(issued.body.data?.['apiKey']) as NonEmpty,
+      })
+    ).toBe(USER_AID);
+  });
+
+  it('removes the record of a person nobody acts as', async () => {
+    await h.app.principalRegistry.register({
+      principalId: 'aaaaaaaa-0000-4000-8000-000000000050' as Uuid,
+      displayName: 'Left Before Starting' as NonEmpty,
+      email: 'left@example.test' as NonEmpty,
+      registeredAt: '2026-12-14T21:00:00.000Z',
+      maxDelegableRiskTier: 'low',
+      allowedSystems: [],
+    });
+    const res = await call(
+      h,
+      'DELETE',
+      '/workspace/admin/principals/aaaaaaaa-0000-4000-8000-000000000050'
+    );
+    expect(res.status).toBe(200);
+    expect(
+      await h.app.principalRegistry.get('aaaaaaaa-0000-4000-8000-000000000050' as Uuid)
+    ).toBeNull();
+    const committed = h.app.runLedgerWriter._entries
+      .filter(e => e.eventType === 'admin_mutation_committed')
+      .map(e => (e.detail as Record<string, unknown>)['mutationKind']);
+    expect(committed).toEqual(['principal_deregister']);
+  });
+
+  it('refuses while an actor is still bound to the principal', async () => {
+    await h.app.principalRegistry.register({
+      principalId: USER_PID as Uuid,
+      displayName: 'Person' as NonEmpty,
+      email: 'person@example.test' as NonEmpty,
+      registeredAt: '2026-12-14T21:00:00.000Z',
+      maxDelegableRiskTier: 'low',
+      allowedSystems: [],
+    });
+    const res = await call(h, 'DELETE', `/workspace/admin/principals/${USER_PID}`);
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain('still has access');
+    expect(await h.app.principalRegistry.get(USER_PID as Uuid)).not.toBeNull();
+  });
+
+  it('answers 404 for a principal that does not exist', async () => {
+    const res = await call(
+      h,
+      'DELETE',
+      '/workspace/admin/principals/aaaaaaaa-0000-4000-8000-00000000dead'
+    );
+    expect(res.status).toBe(404);
+  });
+});

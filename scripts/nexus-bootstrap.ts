@@ -1200,6 +1200,9 @@ export async function bootstrapWorkspace(
   // attempting an unsupported method see a generic "Invalid credential"
   // (intentional — no enumeration leak).
   const elevatedCredentialVerifier: import('@nexus/contracts').ElevatedCredentialVerifier = {
+    // The reference adapter authenticates by API key only (blueprint §7.4);
+    // declaring it keeps the dialog from offering a password it cannot check.
+    supportedMethods: ['api_key_reauth'],
     async verify(input) {
       if (input.method === 'api_key_reauth') {
         try {

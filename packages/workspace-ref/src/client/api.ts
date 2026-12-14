@@ -47,6 +47,20 @@ export async function login(type: string, value: string): Promise<ApiResponse<Lo
   });
 }
 
+/**
+ * End the session on the server: the workspace session and, when one is
+ * given, the elevated session (AMEND-nexus-admin-people-access Law H).
+ */
+export async function logout(
+  elevatedSessionId: string | null
+): Promise<ApiResponse<{ signedOut: boolean; elevatedSessionClosed: boolean }>> {
+  return apiFetch('/workspace/auth/logout', {
+    method: 'POST',
+    body: '{}',
+    ...(elevatedSessionId ? { headers: { 'X-Elevated-Session': elevatedSessionId } } : {}),
+  });
+}
+
 // ── Runs ──────────────────────────────────────────────────────────────────
 
 export interface RunResult {
@@ -245,6 +259,11 @@ export interface WorkspaceMe {
   principalId: string | null;
   workspaceAuthSessionId: string | null;
   expiresAt: string | null;
+  /**
+   * The re-authentication methods the identity provider can check; null
+   * or absent when it does not say (people-access Law G).
+   */
+  elevatedAuthMethods?: readonly string[] | null;
   claims: WorkspaceMeClaims | null;
 }
 

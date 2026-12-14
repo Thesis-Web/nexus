@@ -102,6 +102,8 @@ describe('E2E category 15 — People & Access', () => {
     };
   };
 
+  let secondAdmin: { jwt: string; elev: string };
+
   beforeAll(async () => {
     h = await bootHarness();
     adminJwt = await h.jwtFor('dev-admin');
@@ -109,6 +111,13 @@ describe('E2E category 15 — People & Access', () => {
   }, 180_000);
 
   afterAll(async () => {
+    // The harness shares the repository's keys/ directory: take back the
+    // signing keypair this suite caused for its throwaway person.
+    if (h && personPrincipalId) {
+      const admins = path.join(h.cwd, 'keys', 'admins');
+      await fs.rm(path.join(admins, `${personPrincipalId}.keypair.json`), { force: true });
+      await fs.rm(path.join(admins, `${personPrincipalId}.public.json`), { force: true });
+    }
     await h?.shutdown();
   });
 
@@ -187,6 +196,7 @@ describe('E2E category 15 — People & Access', () => {
     const elevated = await elevate(jwt, personPrincipalId, firstKey);
     expect(elevated.status, elevated.body.error).toBe(200);
     const elev = String(elevated.body.data?.['elevatedSessionId']);
+    secondAdmin = { jwt, elev };
 
     // A signed write by the new admin: without the keypair this is 412.
     const write = await http('PUT', `/workspace/admin/setup/actors/${personActorId}`, {
@@ -202,6 +212,16 @@ describe('E2E category 15 — People & Access', () => {
       roles: ['workspace-user'],
     });
     expect(demote.status, demote.body.error).toBe(200);
+
+    // The role is read on every request: the session and elevated session
+    // the former admin still holds sign nothing from this moment.
+    const afterDemotion = await http('PUT', `/workspace/admin/setup/actors/${personActorId}`, {
+      jwt: secondAdmin.jwt,
+      elev: secondAdmin.elev,
+      body: { displayName: 'Dana Whitfield (still admin?)' },
+    });
+    expect(afterDemotion.status).toBe(403);
+    expect(afterDemotion.body.error).toContain('Admin role required');
 
     const lockOut = await asAdmin('PUT', `/workspace/admin/setup/actors/${DEV_ADMIN_ACTOR}/roles`, {
       roles: [],
@@ -257,5 +277,36 @@ describe('E2E category 15 — People & Access', () => {
     const catalog = await asAdmin('GET', '/workspace/admin/setup/catalog');
     const credentials = catalog.body.data?.['credentials'] as Array<Record<string, unknown>>;
     expect(credentials.some(c => c['actorId'] === personActorId)).toBe(false);
+  });
+
+  it('E2E-158 re-authentication offers only what the identity provider can check', async () => {
+    const me = await http('GET', '/workspace/me', { jwt: adminJwt });
+    expect(me.body.data?.['elevatedAuthMethods']).toEqual(['api_key_reauth']);
+
+    const adminPrincipal = String(me.body.data?.['principalId']);
+    const password = await http('POST', '/workspace/vault/auth', {
+      jwt: adminJwt,
+      body: { action: 'challenge', principalId: adminPrincipal, method: 'password_reauth' },
+    });
+    expect(password.status).toBe(400);
+    expect(password.body.error).toContain("Unsupported method 'password_reauth'");
+  });
+
+  it('E2E-159 signing out ends the session and the elevated session on the server', async () => {
+    const jwt = await h.jwtFor('dev-admin');
+    const elev = await h.elevatedSessionFor('dev-admin', jwt);
+    expect((await http('GET', '/workspace/admin/setup/catalog', { jwt, elev })).status).toBe(200);
+
+    const out = await http('POST', '/workspace/auth/logout', { jwt, elev, body: {} });
+    expect(out.status).toBe(200);
+
+    // The token is still well-formed and unexpired; the server no longer honours it.
+    expect((await http('GET', '/workspace/me', { jwt })).status).toBe(401);
+
+    // The elevated session is dead too: a fresh sign-in cannot reuse it.
+    const again = await h.jwtFor('dev-admin');
+    expect((await http('GET', '/workspace/admin/setup/catalog', { jwt: again, elev })).status).toBe(
+      403
+    );
   });
 });

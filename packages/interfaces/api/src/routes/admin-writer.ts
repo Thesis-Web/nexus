@@ -1829,9 +1829,11 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
           if (await refusesAsLastAdmin(deps.actorRegistry, { kind: 'delete', actorId })) {
             return LAST_ADMIN_REFUSAL;
           }
-          // A deleted person's sign-in keys go with them.
-          await deps.actorCredentialIssuer?.revokeAllForActor(actorId as Uuid);
+          // The registry refuses (409 has_history) an actor that sessions
+          // or delegations refer to. Only once the actor is gone do its
+          // sign-in keys go with it: a refused removal changes nothing.
           await deps.actorRegistry.delete(actorId as Uuid);
+          await deps.actorCredentialIssuer?.revokeAllForActor(actorId as Uuid);
           return {
             kind: 'ok',
             result: { actorId, deleted: true, requiresRestart: false },
@@ -2145,6 +2147,54 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
             kind: 'ok',
             result: { principalId, requiresRestart: false },
           };
+        } catch (err) {
+          return failureFromError(err);
+        }
+      },
+    })
+  );
+
+  // DELETE /workspace/admin/principals/:principalId — remove the record of a
+  // person nobody acts as (AMEND-nexus-admin-people-access Law J). Refused
+  // while an actor is bound to it; the registry refuses (409 has_history)
+  // a principal that sessions or delegations refer to.
+  app.delete(
+    '/workspace/admin/principals/:principalId',
+    withAdminMutation<Record<string, never>>(deps, {
+      mutationKind: 'principal_deregister',
+      parsePayload: () => ({ ok: true, data: {} as Record<string, never> }),
+      handler: async (_payload, ctx) => {
+        if (!deps.principalRegistry?.delete) {
+          return {
+            kind: 'failed',
+            reason: 'This principal registry does not remove records',
+            statusCode: 501,
+          };
+        }
+        try {
+          const principalId = String(ctx.req.params['principalId']);
+          const existing = await deps.principalRegistry.get(principalId as Uuid);
+          if (!existing) {
+            return {
+              kind: 'failed',
+              reason: 'Principal ' + principalId + ' not found',
+              statusCode: 404,
+            };
+          }
+          const bound = (deps.actorRegistry ? await deps.actorRegistry.list() : []).filter(
+            actor => actor.principalId === principalId
+          );
+          if (bound.length > 0) {
+            return {
+              kind: 'failed',
+              reason:
+                `${existing.displayName} still has access (${bound.length} actor` +
+                `${bound.length === 1 ? '' : 's'} bound). Remove access first.`,
+              statusCode: 409,
+            };
+          }
+          await deps.principalRegistry.delete(principalId as Uuid);
+          return { kind: 'ok', result: { principalId, deleted: true } };
         } catch (err) {
           return failureFromError(err);
         }

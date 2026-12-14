@@ -62,6 +62,31 @@ export interface AdminCatalogPrincipal extends Record<string, unknown> {
   registeredAt: string;
   maxDelegableRiskTier: string;
   allowedSystems: readonly string[];
+  // The rest of the RBAC envelope (outline §B). Absent on a principal
+  // registered before these fields existed.
+  permittedCapabilities?: readonly string[];
+  firewallTransitRights?: {
+    readonly outbound: readonly string[];
+    readonly inbound: readonly string[];
+  };
+  permittedRunTypes?: readonly string[];
+  octLevel?: string;
+}
+
+// AMEND-nexus-admin-people-access-v0-1-0 §4.4.
+export interface AdminCatalogRole {
+  role: string;
+  label: string;
+  grants: string;
+}
+/** Who can sign in. Metadata only: never a key, never a digest. */
+export interface AdminCatalogCredential {
+  actorId: string;
+  /** `issued` in the dashboard (revocable there) or read from a key `file`. */
+  source: 'issued' | 'file';
+  credentialId: string | null;
+  issuedAt: string | null;
+  issuedBy: string | null;
 }
 
 export interface AdminCatalog {
@@ -85,6 +110,13 @@ export interface AdminCatalog {
   allMailboxes: ReadonlyArray<Record<string, unknown>>;
   allCompilers: ReadonlyArray<Record<string, unknown>>;
   allReturnEndpoints: ReadonlyArray<Record<string, unknown>>;
+  // AMEND-nexus-admin-people-access-v0-1-0 §4.4 — People & Access.
+  roleCatalog?: readonly AdminCatalogRole[];
+  runTypes?: readonly string[];
+  transitClasses?: readonly string[];
+  credentials?: readonly AdminCatalogCredential[];
+  /** False when the identity provider, not Nexus, issues sign-in keys. */
+  credentialIssuing?: boolean;
 }
 
 export interface DiscoveredModel {

@@ -2,7 +2,14 @@
 // AMEND-nexus-spec-workspace §5.2 — workspace JWT auth consumer.
 
 import { useState, useCallback, useEffect } from 'react';
-import { login as apiLogin, setToken, getToken, type LoginResult } from '../api.js';
+import {
+  login as apiLogin,
+  logout as apiLogout,
+  setToken,
+  getToken,
+  type LoginResult,
+} from '../api.js';
+import { ELEVATED_SESSION_STORAGE_KEY } from './use-elevated-session.js';
 
 export interface AuthState {
   authenticated: boolean;
@@ -76,9 +83,11 @@ export function useAuth() {
     }
   }, []);
 
-  const logout = useCallback(() => {
+  /** Forget the session in this browser. */
+  const forget = useCallback(() => {
     setToken(null);
     sessionStorage.removeItem('nexus_ws_token');
+    sessionStorage.removeItem(ELEVATED_SESSION_STORAGE_KEY);
     setState({
       authenticated: false,
       token: null,
@@ -89,17 +98,33 @@ export function useAuth() {
     });
   }, []);
 
+  /**
+   * Sign out (AMEND-nexus-admin-people-access Law H): end the workspace
+   * session and any elevated session on the server, then forget both here.
+   * If the server cannot be reached the browser still forgets them; the
+   * server-side session then ends at its own expiry.
+   */
+  const logout = useCallback(async () => {
+    try {
+      await apiLogout(sessionStorage.getItem(ELEVATED_SESSION_STORAGE_KEY));
+    } catch {
+      // Unreachable server: fall through and sign out locally.
+    }
+    forget();
+  }, [forget]);
+
   // Auto-expire check
   useEffect(() => {
     if (!state.expiresAt) return;
     const ms = new Date(state.expiresAt).getTime() - Date.now();
+    // An expired session is already dead on the server: forget it here.
     if (ms <= 0) {
-      logout();
+      forget();
       return;
     }
-    const timer = setTimeout(logout, ms);
+    const timer = setTimeout(forget, ms);
     return () => clearTimeout(timer);
-  }, [state.expiresAt, logout]);
+  }, [state.expiresAt, forget]);
 
   return { ...state, login, logout };
 }

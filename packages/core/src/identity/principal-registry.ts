@@ -18,6 +18,7 @@ import type {
   RunTypeKind,
   Uuid,
 } from '../types/index.js';
+import { deleteUnlessReferenced } from './record-history.js';
 
 interface PrincipalRow {
   principal_id: string;
@@ -131,5 +132,15 @@ export class SqlitePrincipalRegistry implements PrincipalRegistry {
   async list(): Promise<Principal[]> {
     const rows = this.db.prepare('SELECT * FROM principals').all() as PrincipalRow[];
     return rows.map(rowToPrincipal);
+  }
+
+  /** Removes a principal nothing refers to; see record-history.ts. */
+  async delete(principalId: Uuid): Promise<void> {
+    const result = deleteUnlessReferenced('principal', principalId, () =>
+      this.db.prepare('DELETE FROM principals WHERE principal_id = ?').run(principalId)
+    );
+    if (result.changes === 0) {
+      throw new Error(`Principal ${principalId} not found`);
+    }
   }
 }

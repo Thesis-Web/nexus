@@ -23,6 +23,7 @@ import { PromptPanel, type PromptSubmission } from './components/prompt-panel.js
 import { RunDisplay } from './components/run-display.js';
 import { AdminEntryButton } from './components/admin/admin-entry-button.js';
 import { AdminReauthGate } from './components/admin/admin-reauth-gate.js';
+import { SignOutButton } from './components/sign-out-button.js';
 import { AdminDashboardShell } from './components/admin/admin-dashboard-shell.js';
 import {
   createRun,
@@ -274,6 +275,7 @@ function App() {
       return (
         <AdminReauthGate
           principalId={me.data?.principalId ?? ''}
+          {...(me.data?.elevatedAuthMethods ? { methods: me.data.elevatedAuthMethods } : {})}
           onSuccess={sid => elev.set(sid)}
           onCancel={() => navigate('workspace')}
         />
@@ -358,14 +360,7 @@ function App() {
               ))}
           </select>
           <AdminEntryButton isAdmin={me.isAdmin} onClick={() => navigate('admin')} />
-          <div
-            className="nx-avatar"
-            title={`Session: ${auth.sessionId?.slice(0, 8) ?? ''}…`}
-            onClick={auth.logout}
-            style={{ cursor: 'pointer' }}
-          >
-            {(auth.sessionId ?? 'U').charAt(0).toUpperCase()}
-          </div>
+          <SignOutButton onSignOut={() => void auth.logout()} sessionId={auth.sessionId} />
         </div>
       </header>
 

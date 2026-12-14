@@ -189,6 +189,12 @@ export type ElevatedAuthMethod = string;
  * root must fail fast at startup.
  */
 export interface ElevatedCredentialVerifier {
+  /**
+   * The methods this verifier can actually check. When declared, the
+   * provider refuses a challenge for any other method and the dialog
+   * offers only these (AMEND-nexus-admin-people-access-v0-1-0 Law G).
+   */
+  readonly supportedMethods?: readonly ElevatedAuthMethod[];
   verify(input: {
     readonly principalId: string;
     readonly method: ElevatedAuthMethod;
@@ -237,6 +243,17 @@ export interface ElevatedAuthProvider {
   challenge(input: ElevatedAuthChallengeRequest): Promise<ElevatedAuthChallenge>;
   verify(input: ElevatedAuthVerifyRequest): Promise<ElevatedSession>;
   validateSession(elevatedSessionId: Uuid, principalId: string): Promise<ElevatedSessionStatus>;
+  /**
+   * The methods a challenge may be requested for; undefined when the
+   * provider does not say (people-access Law G).
+   */
+  supportedMethods?(): readonly ElevatedAuthMethod[] | undefined;
+  /**
+   * End an elevated session now. Principal-bound, like validateSession:
+   * false when the session does not exist or belongs to someone else
+   * (people-access Law H).
+   */
+  revokeSession?(elevatedSessionId: Uuid, principalId: string): Promise<boolean>;
 }
 
 // ── [blueprint §3.5.3] WorkspaceApprovalBridge ──────────────────────────────

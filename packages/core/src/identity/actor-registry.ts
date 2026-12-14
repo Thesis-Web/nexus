@@ -15,6 +15,7 @@ import {
   type OctLevel,
   type NonEmpty,
 } from '../types/index.js';
+import { deleteUnlessReferenced } from './record-history.js';
 
 interface ActorRow {
   actor_id: string;
@@ -180,7 +181,9 @@ export class SqliteActorRegistry implements ActorRegistry {
   }
 
   async delete(actorId: Uuid): Promise<void> {
-    const result = this.db.prepare('DELETE FROM actors WHERE actor_id = ?').run(actorId);
+    const result = deleteUnlessReferenced('actor', actorId, () =>
+      this.db.prepare('DELETE FROM actors WHERE actor_id = ?').run(actorId)
+    );
     if (result.changes === 0) {
       throw new Error(`Actor ${actorId} not found`);
     }
