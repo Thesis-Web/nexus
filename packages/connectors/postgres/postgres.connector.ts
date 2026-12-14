@@ -50,6 +50,15 @@ import {
   type ToolSchemaDescriptor,
   type ToolInputSchema,
 } from '@nexus/contracts';
+import { postgresConfigurationContract } from './postgres.configuration.js';
+
+export {
+  POSTGRES_CONFIGURATION_FIELDS,
+  PostgresConfigurationError,
+  postgresConfigFromManifestRecord,
+  postgresConfigurationContract,
+  type PostgresManifestConfiguration,
+} from './postgres.configuration.js';
 
 const { Pool } = pg;
 
@@ -121,6 +130,25 @@ export interface PostgresConnectorFactoryConfig {
   readonly ssl?: boolean;
 }
 
+/** Result of PostgresConnector.probe() — reachability only. */
+export interface PostgresProbeResult {
+  readonly healthy: boolean;
+  readonly latencyMs: number;
+  /** Redacted, at most 500 characters. Present only when unhealthy. */
+  readonly error?: string;
+}
+
+/** Result of PostgresConnector.testConnection() — reachability + allow-listed tables. */
+export interface PostgresTestConnectionResult {
+  readonly ok: boolean;
+  readonly durationMs: number;
+  /** One row per allow-listed table, in allow-list order. Empty when unreachable. */
+  readonly tables: readonly { readonly table: string; readonly present: boolean }[];
+  readonly missingTables: readonly string[];
+  /** Redacted, at most 500 characters. Present only when the target could not be queried. */
+  readonly error?: string;
+}
+
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 const READ_PREFIXES = ['SELECT', 'EXPLAIN', 'SHOW', 'WITH'];
@@ -171,6 +199,22 @@ function redactCredentialFragments(s: string): string {
       '[REDACTED]'
     )
     .replace(/postgres(?:ql)?:\/\/[^@\s]+@/gi, 'postgres://[REDACTED]@');
+}
+
+/** Operator-facing text for a diagnostic failure: redacted and bounded. */
+function diagnosticErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : 'target raised a non-Error rejection';
+  return redactCredentialFragments(raw).slice(0, 500);
+}
+
+/**
+ * The bare, lower-cased table name of an allow-list entry: `public.Orders`
+ * and `"Orders"` both name `orders`, matching how queryTouchesAllowedTable
+ * reads the same list.
+ */
+function unqualifiedTableName(allowListEntry: string): string {
+  const last = allowListEntry.split('.').pop() ?? allowListEntry;
+  return last.replace(/"/g, '').toLowerCase();
 }
 
 interface ExtractedQuery {
@@ -497,6 +541,81 @@ export class PostgresConnector implements Connector {
   }
 
   /** Drain the pool. Bootstrap shutdown should call this. */
+  // ── Admin diagnostics (AMEND-nexus-admin-connector-wiring §4.4) ────────────
+  //
+  // Called only by the admin probe / test-connection routes, through the
+  // ConnectorProbeHandler the composition root registers. Never on the NXS
+  // dispatch path: no grant, no payload file, no evidence record. Both
+  // methods are read-only on the target and never throw.
+
+  /** Reachability only: one `SELECT 1`. */
+  async probe(): Promise<PostgresProbeResult> {
+    const startMs = Date.now();
+    try {
+      await this.executor.query('SELECT 1 AS ok', []);
+      return { healthy: true, latencyMs: Date.now() - startMs };
+    } catch (err: unknown) {
+      return {
+        healthy: false,
+        latencyMs: Date.now() - startMs,
+        error: diagnosticErrorMessage(err),
+      };
+    }
+  }
+
+  /**
+   * Reachability, then presence of every allow-listed table in the
+   * catalog. A table that is allow-listed and absent would turn every
+   * governed query against it into a runtime failure, so it fails the test.
+   */
+  async testConnection(): Promise<PostgresTestConnectionResult> {
+    const startMs = Date.now();
+    const reach = await this.probe();
+    if (!reach.healthy) {
+      return {
+        ok: false,
+        durationMs: Date.now() - startMs,
+        tables: [],
+        missingTables: [],
+        error: reach.error ?? 'target unreachable',
+      };
+    }
+    const wanted = this.allowedTables.map(table => ({ table, name: unqualifiedTableName(table) }));
+    if (wanted.length === 0) {
+      return { ok: true, durationMs: Date.now() - startMs, tables: [], missingTables: [] };
+    }
+    try {
+      const result = await this.executor.query(
+        'SELECT table_name FROM information_schema.tables ' +
+          "WHERE table_schema NOT IN ('pg_catalog', 'information_schema') " +
+          'AND lower(table_name) = ANY($1::text[])',
+        [wanted.map(w => w.name)]
+      );
+      const present = new Set(
+        result.rows.map(row => {
+          const name = row['table_name'];
+          return typeof name === 'string' ? name.toLowerCase() : '';
+        })
+      );
+      const tables = wanted.map(w => ({ table: w.table, present: present.has(w.name) }));
+      const missingTables = tables.filter(t => !t.present).map(t => t.table);
+      return {
+        ok: missingTables.length === 0,
+        durationMs: Date.now() - startMs,
+        tables,
+        missingTables,
+      };
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        durationMs: Date.now() - startMs,
+        tables: [],
+        missingTables: [],
+        error: diagnosticErrorMessage(err),
+      };
+    }
+  }
+
   async close(): Promise<void> {
     await this.executor.end();
   }
@@ -570,6 +689,9 @@ export function buildPostgresConnector(cfg: PostgresConnectorFactoryConfig): Pos
  */
 export class PostgresConnectorFactory implements ConnectorFactory {
   readonly connectorType = 'postgres' as NonEmpty;
+
+  /** Law 1 — the one statement of what a postgres manifest entry may configure. */
+  readonly configuration = postgresConfigurationContract;
 
   async create(_configuration: Record<string, unknown>): Promise<Connector> {
     throw new Error(

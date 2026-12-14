@@ -2425,5 +2425,13 @@ export type {
   ApprovalChannelFactoryRegistry,
 } from './transport-registries.js';
 export type { IdentityProviderFactory } from './identity-provider-factory.js';
-export type { ConnectorFactory } from './connector-factory.js';
+export type {
+  ConnectorFactory,
+  ConnectorConfigurationContract,
+  ConnectorConfigurationDefault,
+  ConnectorConfigurationField,
+  ConnectorConfigurationFieldKind,
+  ConnectorConfigurationIssue,
+  ConnectorConfigurationParseResult,
+} from './connector-factory.js';
 export type { ApprovalChannelFactory } from './approval-channel-factory.js';
