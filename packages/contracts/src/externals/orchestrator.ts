@@ -160,6 +160,18 @@ export interface OrchestratorDispatchResult {
   readonly terminal: RunOrchestrationTerminal | null;
 }
 
+/**
+ * Signals from a running orchestration back to the workspace. The workspace
+ * answers POST /workspace/runs once the run is executing, never only when
+ * it ends: the user gets the run ID at entry (blueprint §3.5.1) and decides
+ * a pending approval while Gate 05 awaits it (§3.5.3; flow v4.8 Gate 05,
+ * "Nexus returns PENDING with a request ID").
+ */
+export interface OrchestratorDispatchHooks {
+  /** Called once, when planning is done and the plan begins executing. */
+  readonly onExecutionStarted?: (preview: OrchestratorPlanPreview) => void;
+}
+
 // ─── Orchestrator — replaceable socket contract ───
 
 export interface Orchestrator {
@@ -172,6 +184,9 @@ export interface Orchestrator {
    * orchestrators may NOT write `run_closed` themselves — that is workspace/
    * compile-return delivery-path authority only.
    */
-  dispatch(request: WorkspaceRunRequest): Promise<OrchestratorDispatchResult>;
+  dispatch(
+    request: WorkspaceRunRequest,
+    hooks?: OrchestratorDispatchHooks
+  ): Promise<OrchestratorDispatchResult>;
   cancel(runId: Uuid): Promise<void>; // V1 minimal cancel [OD-ORCH-05]
 }

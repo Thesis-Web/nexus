@@ -22,6 +22,7 @@ import type {
   RunLedgerWriter,
   IdentityProviderInterface,
   WorkspaceRunRequest,
+  OrchestratorDispatchHooks,
   WorkspaceManifestRecord,
   WorkspaceSessionStorePort,
   WorkspaceRunAclStorePort,
@@ -65,7 +66,10 @@ export interface WorkspaceRouteDeps {
   identityProvider: IdentityProviderInterface;
   workspaceSockets: readonly WorkspaceManifestRecord[];
   computeDigest: (obj: unknown) => Sha256Hex;
-  dispatchToOrchestrator?: (request: WorkspaceRunRequest) => Promise<unknown>;
+  dispatchToOrchestrator?: (
+    request: WorkspaceRunRequest,
+    hooks?: OrchestratorDispatchHooks
+  ) => Promise<unknown>;
   /** Workspace session store — required for JWT login/validation [§5.2, §5.3] */
   workspaceSessionStore?: WorkspaceSessionStorePort;
   /** HMAC-SHA256 shared secret for workspace JWTs [§5.7] */
@@ -1078,108 +1082,127 @@ export function registerWorkspaceRoutes(app: Express, deps: Partial<WorkspaceRou
       // the POST must always return `{ ok:true, runId }` so the client can
       // establish the SSE subscription. The dispatch-threw branch is still
       // workspace-owned and writes a canonical error close.
+      // §6.1 step 9 returns { runId, planPreview? }. The user needs the run
+      // at entry (blueprint §3.5.1) and decides a pending approval while
+      // Gate 05 awaits it (§3.5.3), so the POST answers as soon as the run
+      // is executing, not when it ends. A run settled in planning (or by a
+      // plug-in that never signals) is answered with its terminal handled
+      // first, as before. The lifecycle close below is unchanged either way.
       let planPreview: unknown = null;
       if (deps.dispatchToOrchestrator) {
-        try {
-          const dispatchResult = (await deps.dispatchToOrchestrator(request)) as {
-            preview?: unknown;
-            terminal?: {
-              kind:
-                | 'compile_dispatched'
-                | 'no_compile_inputs'
-                | 'executor_error'
-                | 'user_cancelled_plan'
-                | 'user_cancelled_during_run'
-                | 'planner_infeasible';
-              reason?: string;
-              planId?: string;
-            } | null;
-          } | null;
-
-          // Accept both new shape ({preview, terminal}) and legacy shape
-          // (bare preview) so a future plug-in orchestrator that forgets to
-          // adopt the dispatch-result envelope still produces a valid SSE
-          // response. Missing terminal -> we don't close; run hangs open
-          // (treated the same as a misbehaving orchestrator — fail loud
-          // via the run-status route rather than write a fake close).
-          if (
-            dispatchResult !== null &&
-            typeof dispatchResult === 'object' &&
-            'preview' in dispatchResult
-          ) {
-            planPreview = (dispatchResult as { preview?: unknown }).preview ?? null;
-            const terminal = (dispatchResult as { terminal?: unknown }).terminal ?? null;
-            if (terminal !== null && typeof terminal === 'object' && 'kind' in terminal) {
-              const t = terminal as { kind: string; reason?: string; planId?: string };
-              let closeReason: string | null = null;
-              let finalOutcome: string | null = null;
-              switch (t.kind) {
-                case 'compile_dispatched':
-                case 'planner_infeasible':
-                  // delivery path / explicit-user-cancel route closes; not us.
-                  break;
-                case 'no_compile_inputs':
-                  closeReason = 'compile_not_applicable';
-                  finalOutcome = 'no_eligible_results';
-                  break;
-                case 'executor_error':
-                  closeReason = 'error';
-                  finalOutcome = 'error';
-                  break;
-                case 'user_cancelled_plan':
-                case 'user_cancelled_during_run':
-                  closeReason = 'user_cancelled';
-                  finalOutcome = 'cancelled';
-                  break;
-                default:
-                  // unknown terminal kind — fail loud via the run-status route
-                  break;
-              }
-              if (closeReason !== null && finalOutcome !== null) {
-                await deps.runLedgerWriter.writeEvent({
-                  runId,
-                  eventType: 'run_closed',
-                  timestamp: nowIso(),
-                  actorId: null,
-                  detail: {
-                    closeReason,
-                    finalOutcome,
-                    closedBy: 'workspace',
-                    terminalKind: t.kind,
-                    ...(t.reason !== undefined ? { closeReasonDetail: t.reason } : {}),
-                    ...(t.planId !== undefined ? { planId: t.planId } : {}),
-                  },
-                });
-              }
-            }
-          } else {
-            // Legacy bare-preview shape — pre-HOLE-LIFECYCLE-001 plug-in.
-            planPreview = dispatchResult;
-          }
-        } catch (dispatchErr) {
-          // eslint-disable-next-line no-console
-          console.error('[workspace] dispatchToOrchestrator threw —', dispatchErr);
+        const dispatchToOrchestrator = deps.dispatchToOrchestrator;
+        const runLedgerWriter = deps.runLedgerWriter;
+        let answerNow!: (preview: unknown) => void;
+        const executionStarted = new Promise<unknown>(resolve => {
+          answerNow = resolve;
+        });
+        const settled = (async (): Promise<unknown> => {
+          let preview: unknown = null;
           try {
-            await deps.runLedgerWriter.writeEvent({
-              runId,
-              eventType: 'run_closed',
-              timestamp: nowIso(),
-              actorId: null,
-              detail: {
-                closeReason: 'error',
-                finalOutcome: 'error',
-                closedBy: 'workspace',
-                terminalKind: 'dispatch_threw',
-                error: dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr),
-              },
-            });
-          } catch {
-            // ledger fanout failure isn't fatal here — the SSE response is
-            // about to return, and the client will see error state via
-            // either the run-status route or a stale-stream timeout.
+            const dispatchResult = (await dispatchToOrchestrator(request, {
+              onExecutionStarted: started => answerNow(started),
+            })) as {
+              preview?: unknown;
+              terminal?: {
+                kind:
+                  | 'compile_dispatched'
+                  | 'no_compile_inputs'
+                  | 'executor_error'
+                  | 'user_cancelled_plan'
+                  | 'user_cancelled_during_run'
+                  | 'planner_infeasible';
+                reason?: string;
+                planId?: string;
+              } | null;
+            } | null;
+
+            // Accept both new shape ({preview, terminal}) and legacy shape
+            // (bare preview) so a future plug-in orchestrator that forgets to
+            // adopt the dispatch-result envelope still produces a valid SSE
+            // response. Missing terminal -> we don't close; run hangs open
+            // (treated the same as a misbehaving orchestrator — fail loud
+            // via the run-status route rather than write a fake close).
+            if (
+              dispatchResult !== null &&
+              typeof dispatchResult === 'object' &&
+              'preview' in dispatchResult
+            ) {
+              preview = (dispatchResult as { preview?: unknown }).preview ?? null;
+              const terminal = (dispatchResult as { terminal?: unknown }).terminal ?? null;
+              if (terminal !== null && typeof terminal === 'object' && 'kind' in terminal) {
+                const t = terminal as { kind: string; reason?: string; planId?: string };
+                let closeReason: string | null = null;
+                let finalOutcome: string | null = null;
+                switch (t.kind) {
+                  case 'compile_dispatched':
+                  case 'planner_infeasible':
+                    // delivery path / explicit-user-cancel route closes; not us.
+                    break;
+                  case 'no_compile_inputs':
+                    closeReason = 'compile_not_applicable';
+                    finalOutcome = 'no_eligible_results';
+                    break;
+                  case 'executor_error':
+                    closeReason = 'error';
+                    finalOutcome = 'error';
+                    break;
+                  case 'user_cancelled_plan':
+                  case 'user_cancelled_during_run':
+                    closeReason = 'user_cancelled';
+                    finalOutcome = 'cancelled';
+                    break;
+                  default:
+                    // unknown terminal kind — fail loud via the run-status route
+                    break;
+                }
+                if (closeReason !== null && finalOutcome !== null) {
+                  await runLedgerWriter.writeEvent({
+                    runId,
+                    eventType: 'run_closed',
+                    timestamp: nowIso(),
+                    actorId: null,
+                    detail: {
+                      closeReason,
+                      finalOutcome,
+                      closedBy: 'workspace',
+                      terminalKind: t.kind,
+                      ...(t.reason !== undefined ? { closeReasonDetail: t.reason } : {}),
+                      ...(t.planId !== undefined ? { planId: t.planId } : {}),
+                    },
+                  });
+                }
+              }
+            } else {
+              // Legacy bare-preview shape — pre-HOLE-LIFECYCLE-001 plug-in.
+              preview = dispatchResult;
+            }
+          } catch (dispatchErr) {
+            // eslint-disable-next-line no-console
+            console.error('[workspace] dispatchToOrchestrator threw —', dispatchErr);
+            try {
+              await runLedgerWriter.writeEvent({
+                runId,
+                eventType: 'run_closed',
+                timestamp: nowIso(),
+                actorId: null,
+                detail: {
+                  closeReason: 'error',
+                  finalOutcome: 'error',
+                  closedBy: 'workspace',
+                  terminalKind: 'dispatch_threw',
+                  error: dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr),
+                },
+              });
+            } catch {
+              // ledger fanout failure isn't fatal here — the SSE response is
+              // about to return, and the client will see error state via
+              // either the run-status route or a stale-stream timeout.
+            }
+            preview = null;
           }
-          planPreview = null;
-        }
+          return preview;
+        })();
+        planPreview = await Promise.race([settled, executionStarted]);
       }
 
       res.json({ ok: true, data: { runId, planPreview } });

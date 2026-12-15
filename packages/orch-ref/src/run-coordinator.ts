@@ -19,6 +19,7 @@ import type {
   NodeDelegationBinding,
   RunDagState,
   OrchestratorPlanPreview,
+  OrchestratorDispatchHooks,
   OrchestratorDispatchResult,
   RunOrchestrationTerminal,
   OrchestratorSelectedAgent,
@@ -112,6 +113,12 @@ export interface RunCoordinatorPerRunDeps {
    * pending Deferred when the user replies).
    */
   readonly sendPlanCheckback?: RunCoordinatorDeps['sendPlanCheckback'];
+  /**
+   * Called once, when the plan begins executing, so the workspace can answer
+   * the user's POST with the run (blueprint §3.5.1, §3.5.3): a run may then
+   * wait on a person at Gate 05 for as long as its approval timeout.
+   */
+  readonly onExecutionStarted?: OrchestratorDispatchHooks['onExecutionStarted'];
 }
 
 export interface RunCoordinator {
@@ -471,6 +478,16 @@ export class RefRunCoordinator implements RunCoordinator {
       })),
       outputSlotPolicy: manifest.outputSlotPolicy,
     });
+
+    // The plan is dispatched: from here a node may wait on a person (Gate
+    // 05), so the workspace answers its POST now. The signal never changes
+    // the run's course, so a failing listener is not the run's failure.
+    try {
+      perRunDeps?.onExecutionStarted?.(this.buildPlanPreview(request, plan));
+    } catch (hookErr) {
+      // eslint-disable-next-line no-console
+      console.error('[run-coordinator] onExecutionStarted listener threw —', hookErr);
+    }
 
     // 3.6. Mailbox-pit allocation step — AMEND-nexus-mailbox-pit-v0-2-1
     //      §3.7. Allocate one per-actor mailbox for each unique agentId

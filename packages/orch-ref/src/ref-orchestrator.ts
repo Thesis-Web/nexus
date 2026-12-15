@@ -8,6 +8,7 @@
 
 import type {
   Orchestrator,
+  OrchestratorDispatchHooks,
   OrchestratorDispatchResult,
   WorkspaceRunRequest,
   NonEmpty,
@@ -29,8 +30,14 @@ export class RefOrchestrator implements Orchestrator {
     this.orchestratorVersion = version;
   }
 
-  async dispatch(request: WorkspaceRunRequest): Promise<OrchestratorDispatchResult> {
-    return this.coordinator.handleRun(request);
+  async dispatch(
+    request: WorkspaceRunRequest,
+    hooks?: OrchestratorDispatchHooks
+  ): Promise<OrchestratorDispatchResult> {
+    return this.coordinator.handleRun(
+      request,
+      hooks?.onExecutionStarted ? { onExecutionStarted: hooks.onExecutionStarted } : undefined
+    );
   }
 
   async cancel(runId: Uuid): Promise<void> {

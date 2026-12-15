@@ -468,7 +468,18 @@ describe('multi-node slot-binding loop (end-to-end)', () => {
       subTaskEdges: null,
     };
 
-    const { preview } = await coordinator.handleRun(request);
+    // The workspace answers the user's POST at this signal (blueprint §3.5.1,
+    // §3.5.3): once, when the plan starts executing, before any node runs.
+    const startedAt: string[][] = [];
+    const onExecutionStarted = vi.fn((p: { runId: string }) => {
+      expect(p.runId).toBe(runId);
+      startedAt.push(ledger.events.map(e => e.eventType));
+    });
+    const { preview } = await coordinator.handleRun(request, { onExecutionStarted });
+
+    expect(onExecutionStarted).toHaveBeenCalledOnce();
+    expect(startedAt[0]).toContain('orchestrator_dispatched');
+    expect(startedAt[0]).not.toContain('node_completed');
 
     expect(preview.plan).not.toBeNull();
     expect(preview.plan!.nodes).toHaveLength(2);

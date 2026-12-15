@@ -37,6 +37,7 @@ import type {
   IdentityClaims,
   IdentityProviderInterface,
   NonEmpty,
+  OrchestratorDispatchHooks,
   OrchestratorDispatchResult,
   OrchestratorPlanPreview,
   RunLedgerEntry,
@@ -131,6 +132,7 @@ interface Harness {
   baseUrl: string;
   token: string;
   setTerminal: (terminal: RunOrchestrationTerminalKind | 'none') => void;
+  setExecuting: (release: Promise<RunOrchestrationTerminalKind | 'throw'> | null) => void;
   /** Dispatch invocations per runId — proves the workspace calls
    *  `dispatchToOrchestrator` exactly once per POST /workspace/runs, which
    *  guards against a regression where the refactored route accidentally
@@ -148,12 +150,23 @@ async function startHarness(): Promise<Harness> {
   const ledger = ledgerWriter();
   const dispatchInvocations = new Map<string, number>();
   let activeTerminal: RunOrchestrationTerminalKind | 'none' = 'none';
+  // When set, the orchestrator starts executing (signals the hook) and then
+  // waits on this promise, as a run does while Gate 05 waits on a person.
+  let executing: Promise<RunOrchestrationTerminalKind | 'throw'> | null = null;
 
   const dispatchToOrchestrator = async (
-    request: WorkspaceRunRequest
+    request: WorkspaceRunRequest,
+    hooks?: OrchestratorDispatchHooks
   ): Promise<OrchestratorDispatchResult> => {
     dispatchInvocations.set(request.runId, (dispatchInvocations.get(request.runId) ?? 0) + 1);
     const preview = fakePreview(request.runId);
+    if (executing !== null) {
+      const release = executing;
+      hooks?.onExecutionStarted?.(preview);
+      const outcome = await release;
+      if (outcome === 'throw') throw new Error('executor failed after start');
+      return { preview, terminal: { kind: outcome } };
+    }
     if (activeTerminal === 'none') {
       return { preview, terminal: null };
     }
@@ -171,7 +184,8 @@ async function startHarness(): Promise<Harness> {
     workspaceJwtSecret: TEST_JWT_SECRET,
     workspaceSessionStore: inMemorySessionStore(),
     dispatchToOrchestrator: dispatchToOrchestrator as unknown as (
-      r: WorkspaceRunRequest
+      r: WorkspaceRunRequest,
+      hooks?: OrchestratorDispatchHooks
     ) => Promise<unknown>,
   });
 
@@ -198,6 +212,9 @@ async function startHarness(): Promise<Harness> {
     setTerminal: (kind: RunOrchestrationTerminalKind | 'none') => {
       activeTerminal = kind;
     },
+    setExecuting: (release: Promise<RunOrchestrationTerminalKind | 'throw'> | null) => {
+      executing = release;
+    },
     dispatchInvocations,
     ledger,
     close: () =>
@@ -215,8 +232,9 @@ afterAll(async () => {
   if (harness) await harness.close();
 });
 
-async function postRun(): Promise<{ runId: string }> {
+async function postRun(): Promise<{ runId: string; planPreview?: unknown }> {
   const res = await fetch(`${harness.baseUrl}/workspace/runs`, {
+    signal: AbortSignal.timeout(10_000),
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -230,13 +248,22 @@ async function postRun(): Promise<{ runId: string }> {
   });
   const json = (await res.json()) as {
     ok: boolean;
-    data?: { runId: string };
+    data?: { runId: string; planPreview?: unknown };
     error?: string;
   };
   if (!json.ok || !json.data) {
     throw new Error(`postRun failed: ${JSON.stringify(json)}`);
   }
-  return { runId: json.data.runId };
+  return { runId: json.data.runId, planPreview: json.data.planPreview };
+}
+
+async function waitForClose(runId: string): Promise<Omit<RunLedgerEntry, 'entryId'>> {
+  for (let i = 0; i < 200; i++) {
+    const close = closeEventForRun(runId);
+    if (close) return close;
+    await new Promise(r => setTimeout(r, 10));
+  }
+  throw new Error(`run ${runId} never closed`);
 }
 
 function eventsForRun(runId: string): Array<Omit<RunLedgerEntry, 'entryId'>> {
@@ -246,6 +273,43 @@ function eventsForRun(runId: string): Array<Omit<RunLedgerEntry, 'entryId'>> {
 function closeEventForRun(runId: string): Omit<RunLedgerEntry, 'entryId'> | undefined {
   return eventsForRun(runId).find(e => e.eventType === 'run_closed');
 }
+
+// Blueprint §3.5.1 "Run ID at workspace entry"; §3.5.3 the workspace user
+// decides while Gate 05 awaits; flow v4.8 Gate 05 "Nexus returns PENDING
+// with a request ID". The POST answers once the run is executing, so the
+// user has the run before any step waits on a person.
+describe('POST /workspace/runs answers once the run is executing', () => {
+  it('returns the runId and plan preview while the run still waits; the close follows the run', async () => {
+    let release!: (k: RunOrchestrationTerminalKind | 'throw') => void;
+    harness.setExecuting(new Promise(r => (release = r)));
+    try {
+      const { runId, planPreview } = await postRun();
+      expect((planPreview as { runId?: string }).runId).toBe(runId);
+      expect(closeEventForRun(runId), 'not closed while the run waits').toBeUndefined();
+      release('executor_error');
+      const d = (await waitForClose(runId)).detail;
+      expect(d['closedBy']).toBe('workspace');
+      expect(d['terminalKind']).toBe('executor_error');
+      expect(harness.dispatchInvocations.get(runId)).toBe(1);
+    } finally {
+      harness.setExecuting(null);
+    }
+  });
+
+  it('a run that throws after it started executing is closed as an error', async () => {
+    let release!: (k: RunOrchestrationTerminalKind | 'throw') => void;
+    harness.setExecuting(new Promise(r => (release = r)));
+    try {
+      const { runId } = await postRun();
+      release('throw');
+      const d = (await waitForClose(runId)).detail;
+      expect(d['closeReason']).toBe('error');
+      expect(d['terminalKind']).toBe('dispatch_threw');
+    } finally {
+      harness.setExecuting(null);
+    }
+  });
+});
 
 describe('HOLE-LIFECYCLE-001 — workspace owns canonical run_closed', () => {
   it('terminal=no_compile_inputs → workspace writes closeReason=compile_not_applicable, finalOutcome=no_eligible_results, closedBy=workspace', async () => {

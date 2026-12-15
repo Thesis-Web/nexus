@@ -14,6 +14,7 @@ export type {
   OrchestratorSelectedAgent,
   OrchestratorPlanPreview,
   Orchestrator,
+  OrchestratorDispatchHooks,
   OrchestratorDispatchResult,
   RejectionCheckbackPayload,
   RunOrchestrationTerminal,

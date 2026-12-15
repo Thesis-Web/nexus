@@ -52,6 +52,7 @@ import type {
   PipelineResult,
   AgentAction,
   WorkspaceRunRequest,
+  OrchestratorDispatchHooks,
   WorkspaceManifestRecord,
   OrchestratorManifestRecord,
   MailboxManifestRecord,
@@ -294,7 +295,10 @@ export interface ApiDependencies {
   // ── §6.2 Workspace harness deps ─────────────────────────────────────────
   workspaceSockets?: readonly WorkspaceManifestRecord[];
   computeDigest?: (obj: unknown) => Sha256Hex;
-  dispatchToOrchestrator?: (request: WorkspaceRunRequest) => Promise<unknown>;
+  dispatchToOrchestrator?: (
+    request: WorkspaceRunRequest,
+    hooks?: OrchestratorDispatchHooks
+  ) => Promise<unknown>;
 
   // ── §6.3 Orchestrator harness deps ──────────────────────────────────────
   orchestratorSockets?: readonly OrchestratorManifestRecord[];

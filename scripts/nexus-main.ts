@@ -71,6 +71,7 @@ import type {
   DataClass,
   OrchestratorPlanPreview,
   WorkspaceRunRequest,
+  OrchestratorDispatchHooks,
   PlannerRequest,
   PlanNode,
   ExecutionPlan,
@@ -2213,7 +2214,10 @@ const program = createCli({
       '1.0.0' as NonEmpty,
       coordinator
     );
-    const dispatchToOrchestrator = async (request: WorkspaceRunRequest): Promise<unknown> => {
+    const dispatchToOrchestrator = async (
+      request: WorkspaceRunRequest,
+      hooks?: OrchestratorDispatchHooks
+    ): Promise<unknown> => {
       console.log(
         '[orch-wire] dispatching for run:',
         request.runId,
@@ -2236,6 +2240,8 @@ const program = createCli({
         issueDelegation,
         dispatchToGovernance,
         sendPlanCheckback,
+        // The workspace answers the user's POST once the plan executes.
+        ...(hooks?.onExecutionStarted ? { onExecutionStarted: hooks.onExecutionStarted } : {}),
       });
     };
 
