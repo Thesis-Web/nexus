@@ -282,8 +282,8 @@ export function LexiconAndCouncilPanel({ data, elevatedSessionId, adminPrincipal
             <tbody>
               {pending.map(r => {
                 const alreadySigned =
-                  adminPrincipalId && r.signatures.some(s => s.principalId === adminPrincipalId);
-                const youOpened = adminPrincipalId === r.openedBy;
+                  adminPrincipalId !== undefined &&
+                  r.signatures.some(s => s.principalId === adminPrincipalId);
                 return (
                   <tr key={r.requestId}>
                     <td>
@@ -298,14 +298,12 @@ export function LexiconAndCouncilPanel({ data, elevatedSessionId, adminPrincipal
                       <button
                         type="button"
                         onClick={() => void handleSign(r.requestId)}
-                        disabled={signingId !== null || !canWrite || alreadySigned || youOpened}
+                        disabled={signingId !== null || !canWrite || alreadySigned}
                         className="nx-admin-button"
                         title={
-                          youOpened
-                            ? 'You opened this request — a different admin must sign to satisfy 2-of-2'
-                            : alreadySigned
-                              ? 'You have already signed this request'
-                              : 'Sign as ' + (adminPrincipalId ?? 'me') + ' (server-side)'
+                          alreadySigned
+                            ? 'You have signed this request. A different admin must add the second signature.'
+                            : 'Sign as ' + (adminPrincipalId ?? 'me') + ' (server-side)'
                         }
                       >
                         {signingId === r.requestId ? 'Signing…' : 'Sign as me'}
