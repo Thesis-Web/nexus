@@ -294,14 +294,16 @@ describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny 
       return;
     }
     expect(setupError, 'spec §5.4 setup through the dashboard writer').toBeNull();
-    // sr_manager: the manager tier that holds email (ladder §2).
+    // sr_manager: the manager tier that holds email (ladder §2). No agent is
+    // picked (spec §5.6 Test 2 picks none): the orchestrator gives the compose
+    // step to an agent that writes and the send step to the mail agent, the
+    // only agent on mailpit-local.
     const jwt = await harness.jwtFor('sr_manager');
     const { runId } = await harness.createRun(jwt, {
       workspaceSocketId: 'reference-workspace',
       promptMode: 'free_text',
       prompt:
-        'Send a one-paragraph status note to support@nexlabco.test from admin@nexlabco.test summarising today.',
-      agents: [MAIL_AGENT_ACTOR_ID],
+        'Send a one-paragraph status email to support@nexlabco.test from admin@nexlabco.test summarising today.',
     });
     const snap = await harness.waitForRunClosed(jwt, runId, { timeoutMs: 240_000 });
     expect(snap.runClosed, 'run closed').toBe(true);
@@ -331,15 +333,14 @@ describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny 
     expect(setupError, 'spec §5.4 setup through the dashboard writer').toBeNull();
     // Intern persona MUST NOT have mailpit-local in allowedSystems (spec §5.4).
     // Defensive: even if a prior test polluted the principal, do not add it.
-    // Same prompt, same mail agent as Test 2 (spec §5.6 Test 3): the denial
-    // must come from the intern's own permissions.
+    // Same request as Test 2 (spec §5.6 Test 3): the denial must come from
+    // the intern's own permissions.
     const jwt = await harness.jwtFor('intern');
     const { runId } = await harness.createRun(jwt, {
       workspaceSocketId: 'reference-workspace',
       promptMode: 'free_text',
       prompt:
-        'Send a one-paragraph status note to support@nexlabco.test from admin@nexlabco.test summarising today.',
-      agents: [MAIL_AGENT_ACTOR_ID],
+        'Send a one-paragraph status email to support@nexlabco.test from admin@nexlabco.test summarising today.',
     });
     const snap = await harness.waitForRunClosed(jwt, runId, { timeoutMs: 180_000 });
     const types = snap.ledgerEvents.map(e => e.eventType);
@@ -383,7 +384,6 @@ describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny 
       promptMode: 'free_text',
       prompt:
         'Send a confirmation email to owner@nexlabco.test from notifications@nexlabco.test about the rollout.',
-      agents: [MAIL_AGENT_ACTOR_ID],
     });
     const snap = await harness.waitForRunClosed(jwt, runId, { timeoutMs: 240_000 });
     expect(snap.closeReason).toBe('completed');
