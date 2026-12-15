@@ -277,7 +277,9 @@ describe('DbLexiconTransformerPlanner — Branch 3 preferred-agents preflight', 
     const checkback = planner.getLastRejectionCheckback();
     expect(checkback).not.toBeNull();
     expect(checkback?.missingCapabilities).toContain('update:record:internal');
-    expect(checkback?.recommendedSelectedAgentIds).toContain(WAREHOUSE_AGENT_ID);
+    // §3.3.3 worked example: the warehouse agent alone is the executable
+    // replacement (it holds read:record:single too).
+    expect(checkback?.recommendedSelectedAgentIds).toEqual([WAREHOUSE_AGENT_ID]);
     expect(checkback?.alternativesByCapability['update:record:internal']?.length).toBeGreaterThan(
       0
     );
@@ -286,6 +288,13 @@ describe('DbLexiconTransformerPlanner — Branch 3 preferred-agents preflight', 
     expect(trace?.branch).toBe('preflight_preferred_agents');
     expect(trace?.preflightOutcome).toBe('preferred_agents_insufficient_alternatives_suggested');
     expect(trace?.planOutcome).toBe('plan_rejected_no_capable_agent');
+
+    // Re-issued with the recommended set, the request plans.
+    const reissued = await planner.plan(
+      { ...request, selectedAgentIds: checkback!.recommendedSelectedAgentIds },
+      TEST_CONTEXT
+    );
+    expect('rejected' in reissued, JSON.stringify(reissued)).toBe(false);
   });
 
   it('PASS-via-inference: empty requiredCapabilities + warehouse prompt → Layer C inferred → preflight passes', async () => {
@@ -528,6 +537,43 @@ describe('DbLexiconTransformerPlanner — agent assignment', () => {
     expect(trace?.planOutcome).toBe(unpickedTrace?.planOutcome);
     expect(trace?.rejectionReason).toBe('unmappable_request');
     expect(trace?.operatorPreference?.selectedAgentIds).toEqual([SALES_AGENT_ID]);
+  });
+
+  // AMEND-nexus-planner-db-lexicon-v0-2-1 §0.6 row 4, §3.3.3 step 5:
+  // `recommendedSelectedAgentIds` is the EXECUTABLE replacement set. A step
+  // the pick took that no recommended agent can take keeps the pick; the
+  // set, planned again, is a plan, not another refusal.
+  it('Law 4: the recommended set keeps the pick no suggestion can replace and plans when re-issued', async () => {
+    const MAIL_AGENT_ID = '00000000-0000-4000-8000-0000000000a7' as Uuid;
+    const MAIL_AGENT: AgentCapabilityEntry = {
+      agentId: MAIL_AGENT_ID,
+      actorClass: 'SUPERVISED_AGENT' as NonEmpty,
+      capabilities: ['send:message:external' as NonEmpty, 'read:record:bulk' as NonEmpty],
+      allowedSystems: ['mailpit-local' as NonEmpty],
+      octTier: 'OCT-OPEN' as NonEmpty,
+      environment: 'reference' as NonEmpty,
+      enabled: true,
+    };
+    const context = contextOf([GENERAL_AGENT, MAIL_AGENT]);
+    const prompt =
+      'Send a one-paragraph status email to support@nexlabco.test from admin@nexlabco.test summarising today.' as NonEmpty;
+
+    const first = await planner.plan(
+      baseNormalRequest({ prompt, selectedAgentIds: [MAIL_AGENT_ID] }),
+      context
+    );
+    expect('rejected' in first, JSON.stringify(first)).toBe(true);
+    const checkback = planner.getLastRejectionCheckback();
+    expect(checkback?.missingCapabilities).toEqual(['synthesize:content']);
+    expect(checkback?.recommendedSelectedAgentIds).toEqual([GENERAL_AGENT_ID, MAIL_AGENT_ID]);
+
+    const reissued = await planner.plan(
+      baseNormalRequest({ prompt, selectedAgentIds: checkback!.recommendedSelectedAgentIds }),
+      context
+    );
+    expect('rejected' in reissued, JSON.stringify(reissued)).toBe(false);
+    const nodes = (reissued as ExecutionPlan).nodes;
+    expect(nodes.find(n => n.subTaskKey === 'send_composed_message')?.agentId).toBe(MAIL_AGENT_ID);
   });
 
   it('Law 4: an agent that is not registered is still refused as before', async () => {

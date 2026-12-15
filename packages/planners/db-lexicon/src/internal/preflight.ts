@@ -315,6 +315,13 @@ function rejectUnassigned(
     const pick = node.eligibleAgentIds[0];
     if (pick !== undefined && !recommended.includes(pick)) recommended.push(pick);
   }
+  // The EXECUTABLE replacement set (AMEND-nexus-planner-db-lexicon-v0-2-1
+  // §3.3.3 step 5, §0.6 row 4): a step the picks took that no recommended
+  // agent can take keeps the picked agent.
+  for (const node of decomposed.assignedNodes) {
+    if (recommended.some(agentId => node.eligibleAgentIds.includes(agentId))) continue;
+    if (!recommended.includes(node.agentId)) recommended.push(node.agentId);
+  }
 
   const reasonDetail = `preflight_preferred_agents_insufficient: ${decomposed.unassignedNodes
     .map(describeUnassigned)
@@ -405,6 +412,18 @@ async function preflightExplicitCapabilities(
 
   // ── FAIL: rejection with counter-suggestion ──
   const { recommended, alternatives } = buildRecommendedAgents(missing, candidatesByCap);
+  // The recommendation is the EXECUTABLE replacement set (AMEND-nexus-
+  // planner-db-lexicon-v0-2-1 §3.3.3 step 5, §0.6 row 4): a capability the
+  // picks covered and no recommended agent holds keeps the pick that has it.
+  for (const cap of requiredCapabilities) {
+    if (missing.includes(cap)) continue;
+    const holders = candidatesByCap.get(cap) ?? [];
+    if (recommended.some(agentId => holders.includes(agentId))) continue;
+    const pick = request.selectedAgentIds.find(agentId =>
+      (agentCapabilities.get(agentId) ?? []).includes(cap)
+    );
+    if (pick !== undefined && !recommended.includes(pick)) recommended.push(pick);
+  }
 
   const rejection: PlanRejection = {
     rejected: true,

@@ -109,6 +109,13 @@ export interface UnassignedNode {
   eligibleAgentIds: Uuid[];
 }
 
+/** A step the picked agents could take. */
+export interface AssignedNode {
+  nodeKey: string;
+  agentId: Uuid;
+  eligibleAgentIds: Uuid[];
+}
+
 export interface LexicalDecompositionNoAgent {
   kind: 'no_agent';
   candidateIntents: NonEmpty[];
@@ -118,6 +125,13 @@ export interface LexicalDecompositionNoAgent {
   requiredCapabilities: NonEmpty[];
   missingCapabilities: NonEmpty[];
   unassignedNodes: UnassignedNode[];
+  /**
+   * The steps that were assigned: the agent each went to and every agent
+   * that could take it. The replacement set keeps a picked agent only for
+   * a step no recommended agent can take
+   * (AMEND-nexus-planner-db-lexicon-v0-2-1 §3.3.3 step 5, executable set).
+   */
+  assignedNodes: AssignedNode[];
   candidateAgents: ReadonlyArray<{ capability: NonEmpty; agentIds: Uuid[] }>;
   reasonDetail: string;
 }
@@ -497,10 +511,13 @@ function buildSubTasksFromTemplate(
   subTaskEdges: SubTaskEdgeHint[];
   missing: UnassignedNode[];
   gaps: FormGap[];
+  /** The steps that were assigned, in step order (gaps included). */
+  assigned: AssignedNode[];
 } | null {
   const subTasks: SubTaskDecl[] = [];
   const missing: UnassignedNode[] = [];
   const gaps: FormGap[] = [];
+  const assigned: AssignedNode[] = [];
 
   for (const node of expanded.nodes) {
     const candidates = expanded.agentsByNodeKey.get(node.nodeKey) ?? [];
@@ -514,6 +531,11 @@ function buildSubTasksFromTemplate(
       continue;
     }
     const agentId = candidates[0]!;
+    assigned.push({
+      nodeKey: node.nodeKey,
+      agentId,
+      eligibleAgentIds: [...(expanded.eligibleByNodeKey.get(node.nodeKey) ?? [])],
+    });
     const inputSlotReads = computeInputSlotReads(node.nodeKey, expanded);
 
     switch (node.kind) {
@@ -568,7 +590,7 @@ function buildSubTasksFromTemplate(
   }
 
   if (missing.length > 0 || gaps.length > 0) {
-    return { subTasks: [], subTaskEdges: [], missing, gaps };
+    return { subTasks: [], subTaskEdges: [], missing, gaps, assigned };
   }
 
   // Build edges from workflow edges
@@ -580,7 +602,7 @@ function buildSubTasksFromTemplate(
     outputSlotRef: edge.outputSlotRef,
   }));
 
-  return { subTasks, subTaskEdges, missing: [], gaps: [] };
+  return { subTasks, subTaskEdges, missing: [], gaps: [], assigned };
 }
 
 // ─── Entry point ───
@@ -685,6 +707,7 @@ export async function decomposeLexically(
       requiredCapabilities: [...selectedIntentCaps],
       missingCapabilities: [...new Set(built.missing.map(node => node.capability))],
       unassignedNodes: built.missing,
+      assignedNodes: built.assigned,
       candidateAgents,
       reasonDetail: `no_capable_agent: capabilities without visible agents: ${built.missing
         .map(describeUnassigned)
