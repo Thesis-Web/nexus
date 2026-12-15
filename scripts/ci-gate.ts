@@ -2604,7 +2604,10 @@ function enforceGov08SignedAdminMutation(): void {
   }
   // Verify every mutationKind: literal lives in AdminMutationKind union.
   const contractsPath = path.join('packages', 'contracts', 'src', 'interfaces', 'index.ts');
-  const contractsSrc = fs.readFileSync(contractsPath, 'utf-8');
+  // Comments are stripped first: a ';' inside a comment in the union (the
+  // people-access block has one) ended the match early and hid the kinds
+  // declared after it.
+  const contractsSrc = stripTsComments(fs.readFileSync(contractsPath, 'utf-8'));
   const kindUnionMatch = contractsSrc.match(/export\s+type\s+AdminMutationKind\s*=([\s\S]*?);/);
   if (!kindUnionMatch) {
     fail(`GOV-08: AdminMutationKind union not found in ${contractsPath}`);
