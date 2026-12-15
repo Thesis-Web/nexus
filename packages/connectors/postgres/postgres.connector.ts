@@ -70,7 +70,23 @@ const { Pool } = pg;
  * to mock the entire pg API.
  */
 export interface PgQueryExecutor {
+  /**
+   * Diagnostics only (`probe`, `testConnection`): fixed, connector-written,
+   * read-only SQL. A governed action never comes this way.
+   */
   query(text: string, params: readonly unknown[]): Promise<PgQueryResult>;
+  /**
+   * A governed action's one statement. It runs alone (one statement, no
+   * batch), in its own transaction (READ ONLY and rolled back for a read),
+   * on a connection that no later action reuses (outline §M: "FORBIDDEN:
+   * Acting outside registered scope … Holding state across runs"). Before
+   * it runs, the target plans it and resolves the allow-list, and `admit`
+   * decides; a refused statement is never sent.
+   */
+  runGoverned(
+    statement: PgGovernedStatement,
+    admit: (plan: PgStatementPlan, allowed: readonly PgRelation[]) => PgAdmission
+  ): Promise<PgGovernedOutcome>;
   end(): Promise<void>;
 }
 
@@ -79,6 +95,45 @@ export interface PgQueryResult {
   readonly rowCount: number | null;
   readonly fields?: readonly { name: string }[];
 }
+
+/**
+ * What a governed statement may do to the target. The capability's verb
+ * decides it (engineering spec §12.4): read, query and search read; create,
+ * update, delete and write change records.
+ */
+export type PgStatementAccess = 'read' | 'write';
+
+/** A table as the target resolves it: its schema and its name. */
+export interface PgRelation {
+  readonly schema: string;
+  readonly name: string;
+}
+
+/** What the target's own planner says a statement will touch and change. */
+export interface PgStatementPlan {
+  /** Every relation the plan reads or changes, once each. */
+  readonly relations: readonly PgRelation[];
+  /** The operation of every change in the plan ('Insert', 'Update', 'Delete', 'Merge'). */
+  readonly modifications: readonly string[];
+}
+
+export type PgRefusalType = 'TABLE_ACCESS_DENIED' | 'CAPABILITY_VIOLATION';
+
+export type PgAdmission =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly errorType: PgRefusalType; readonly detail: string };
+
+export interface PgGovernedStatement {
+  readonly access: PgStatementAccess;
+  readonly text: string;
+  readonly params: readonly unknown[];
+  /** The connector's allow-list as the operator wrote it; the target resolves it. */
+  readonly allowedTables: readonly string[];
+}
+
+export type PgGovernedOutcome =
+  | { readonly kind: 'executed'; readonly result: PgQueryResult }
+  | { readonly kind: 'refused'; readonly errorType: PgRefusalType; readonly detail: string };
 
 /** Configuration built by the factory and passed into the connector. */
 export interface PostgresConnectorOptions {
@@ -151,7 +206,9 @@ export interface PostgresTestConnectionResult {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-const READ_PREFIXES = ['SELECT', 'EXPLAIN', 'SHOW', 'WITH'];
+// Statements that read records. SHOW and EXPLAIN read settings and plans,
+// not records (engineering spec §12.4: read:record targets "any record").
+const READ_PREFIXES = ['SELECT', 'WITH'];
 const WRITE_PREFIXES = ['INSERT', 'UPDATE', 'DELETE'];
 const FORBIDDEN_PREFIXES = ['CREATE', 'ALTER', 'DROP', 'TRUNCATE', 'GRANT', 'REVOKE', 'COPY'];
 
@@ -174,22 +231,117 @@ function isForbidden(sql: string): boolean {
 }
 
 /**
- * Conservative table-mention check: tokens between word boundaries are
- * matched case-insensitively against the allow-list. Schema-qualified
- * names (`public.products`) match `products`. Quoted identifiers
- * ("Products") match `products`. This is intentionally permissive — the
- * primary defence is parameterised queries + capability enforcement; the
- * allow-list is a second line of defence to keep runaway agents from
- * scanning system catalogs.
+ * Resolves each allow-list entry, as written, to the table the target
+ * means by it (Postgres's own name resolution), in allow-list order. An
+ * entry that names no table comes back with null schema and name. The
+ * governed path and testConnection read the allow-list through this one
+ * query, so the dashboard's "present" and the gate's "admitted" agree.
  */
-function queryTouchesAllowedTable(sql: string, allowed: readonly string[]): boolean {
-  if (allowed.length === 0) return true; // empty allow-list = no restriction
-  const lower = sql.toLowerCase();
-  return allowed.some(t => {
-    const name = t.toLowerCase();
-    const re = new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
-    return re.test(lower);
-  });
+const RESOLVE_ALLOWED_TABLES_SQL =
+  'SELECT t.entry, n.nspname, c.relname ' +
+  'FROM unnest($1::text[]) WITH ORDINALITY AS t(entry, ord) ' +
+  'LEFT JOIN pg_class c ON c.oid = to_regclass(t.entry) ' +
+  'LEFT JOIN pg_namespace n ON n.oid = c.relnamespace ' +
+  'ORDER BY t.ord';
+
+function resolvedRelations(rows: readonly Record<string, unknown>[]): PgRelation[] {
+  const out: PgRelation[] = [];
+  for (const row of rows) {
+    const schema = row['nspname'];
+    const name = row['relname'];
+    if (typeof schema === 'string' && typeof name === 'string') out.push({ schema, name });
+  }
+  return out;
+}
+
+const sameRelation = (a: PgRelation, b: PgRelation): boolean =>
+  a.schema === b.schema && a.name === b.name;
+
+/**
+ * Reads the target's EXPLAIN (FORMAT JSON, VERBOSE) output: every relation
+ * the plan scans or changes, and the operation of every change, wherever
+ * it sits (sub-plans, CTEs, init-plans). Fails closed: output it cannot
+ * read throws, and the action fails.
+ */
+export function planFromExplain(explainJson: unknown): PgStatementPlan {
+  if (!Array.isArray(explainJson) || explainJson.length === 0) {
+    throw new Error('EXPLAIN output is not a plan list');
+  }
+  const relations: PgRelation[] = [];
+  const modifications: string[] = [];
+  const visit = (node: unknown): void => {
+    if (node === null || typeof node !== 'object' || Array.isArray(node)) {
+      throw new Error('EXPLAIN plan node is not an object');
+    }
+    const n = node as Record<string, unknown>;
+    const relationName = n['Relation Name'];
+    if (relationName !== undefined) {
+      const schema = n['Schema'];
+      if (typeof relationName !== 'string' || typeof schema !== 'string') {
+        throw new Error('EXPLAIN plan names a relation without its schema (VERBOSE required)');
+      }
+      const rel = { schema, name: relationName };
+      if (!relations.some(r => sameRelation(r, rel))) relations.push(rel);
+    }
+    if (n['Node Type'] === 'ModifyTable') {
+      const op = n['Operation'];
+      if (typeof op !== 'string') throw new Error('EXPLAIN ModifyTable node has no operation');
+      modifications.push(op);
+    }
+    const children = n['Plans'];
+    if (children !== undefined) {
+      if (!Array.isArray(children)) throw new Error('EXPLAIN "Plans" is not a list');
+      children.forEach(visit);
+    }
+  };
+  for (const entry of explainJson) {
+    if (entry === null || typeof entry !== 'object' || !('Plan' in entry)) {
+      throw new Error('EXPLAIN output entry has no Plan');
+    }
+    visit((entry as { Plan: unknown }).Plan);
+  }
+  return { relations, modifications };
+}
+
+/**
+ * The connector's decision on a planned statement. A read changes nothing;
+ * a write changes something (engineering spec §12.4 verbs). Every relation
+ * the plan touches must be one the allow-list resolved to on the target
+ * (outline §M: no acting outside registered scope; blueprint line 214:
+ * default-deny, so an allow-list that resolves to nothing admits nothing).
+ */
+export function admitPlan(
+  access: PgStatementAccess,
+  plan: PgStatementPlan,
+  allowed: readonly PgRelation[]
+): PgAdmission {
+  if (access === 'read' && plan.modifications.length > 0) {
+    return {
+      ok: false,
+      errorType: 'CAPABILITY_VIOLATION',
+      detail: `a read capability cannot change records; the plan would ${plan.modifications.join(', ')}`,
+    };
+  }
+  if (access === 'write' && plan.modifications.length === 0) {
+    return {
+      ok: false,
+      errorType: 'CAPABILITY_VIOLATION',
+      detail: 'a write capability must change a record; the plan changes none',
+    };
+  }
+  const outside = plan.relations.filter(r => !allowed.some(a => sameRelation(a, r)));
+  if (allowed.length === 0 || outside.length > 0) {
+    const named = outside.map(r => `${r.schema}.${r.name}`).join(', ');
+    return {
+      ok: false,
+      errorType: 'TABLE_ACCESS_DENIED',
+      detail:
+        allowed.length === 0
+          ? 'no allow-listed table resolves on the target'
+          : `the plan touches tables outside the allow-list: ${named}`,
+    };
+  }
+  return { ok: true };
 }
 
 function redactCredentialFragments(s: string): string {
@@ -205,16 +357,6 @@ function redactCredentialFragments(s: string): string {
 function diagnosticErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : 'target raised a non-Error rejection';
   return redactCredentialFragments(raw).slice(0, 500);
-}
-
-/**
- * The bare, lower-cased table name of an allow-list entry: `public.Orders`
- * and `"Orders"` both name `orders`, matching how queryTouchesAllowedTable
- * reads the same list.
- */
-function unqualifiedTableName(allowListEntry: string): string {
-  const last = allowListEntry.split('.').pop() ?? allowListEntry;
-  return last.replace(/"/g, '').toLowerCase();
 }
 
 interface ExtractedQuery {
@@ -454,21 +596,37 @@ export class PostgresConnector implements Connector {
       );
     }
 
-    // 4. Allow-list enforcement
-    if (!queryTouchesAllowedTable(sql, this.allowedTables)) {
+    // 4. No table registered, no table reachable (blueprint line 214,
+    //    default-deny). Refused before anything reaches the target.
+    if (this.allowedTables.length === 0) {
       return failure(
         grant,
         startMs,
         'TABLE_ACCESS_DENIED',
-        `query does not reference an allow-listed table (${this.allowedTables.join(', ')})`,
-        `[postgres:${this.displayLabel}] denied: query touches no allow-listed table`
+        'the connector has no allow-listed table',
+        `[postgres:${this.displayLabel}] denied: no allow-listed table`
       );
     }
 
-    // 5. Execute
+    // 5. Plan, admit, execute: one statement, its own transaction, the
+    //    target's own plan checked against the grant and the allow-list.
+    const access: PgStatementAccess = isReadCap ? 'read' : 'write';
     let result: PgQueryResult;
     try {
-      result = await this.executor.query(sql, params);
+      const outcome = await this.executor.runGoverned(
+        { access, text: sql, params, allowedTables: this.allowedTables },
+        (plan, allowed) => admitPlan(access, plan, allowed)
+      );
+      if (outcome.kind === 'refused') {
+        return failure(
+          grant,
+          startMs,
+          outcome.errorType,
+          outcome.detail,
+          `[postgres:${this.displayLabel}] denied: ${outcome.detail}`
+        );
+      }
+      result = outcome.result;
     } catch (err) {
       const raw = err instanceof Error ? err.message : 'unknown postgres error';
       const safe = redactCredentialFragments(raw);
@@ -580,24 +738,18 @@ export class PostgresConnector implements Connector {
         error: reach.error ?? 'target unreachable',
       };
     }
-    const wanted = this.allowedTables.map(table => ({ table, name: unqualifiedTableName(table) }));
-    if (wanted.length === 0) {
+    if (this.allowedTables.length === 0) {
       return { ok: true, durationMs: Date.now() - startMs, tables: [], missingTables: [] };
     }
     try {
-      const result = await this.executor.query(
-        'SELECT table_name FROM information_schema.tables ' +
-          "WHERE table_schema NOT IN ('pg_catalog', 'information_schema') " +
-          'AND lower(table_name) = ANY($1::text[])',
-        [wanted.map(w => w.name)]
-      );
+      const result = await this.executor.query(RESOLVE_ALLOWED_TABLES_SQL, [this.allowedTables]);
       const present = new Set(
-        result.rows.map(row => {
-          const name = row['table_name'];
-          return typeof name === 'string' ? name.toLowerCase() : '';
-        })
+        result.rows
+          .filter(row => typeof row['relname'] === 'string')
+          .map(row => row['entry'])
+          .filter((entry): entry is string => typeof entry === 'string')
       );
-      const tables = wanted.map(w => ({ table: w.table, present: present.has(w.name) }));
+      const tables = this.allowedTables.map(table => ({ table, present: present.has(table) }));
       const missingTables = tables.filter(t => !t.present).map(t => t.table);
       return {
         ok: missingTables.length === 0,
@@ -623,13 +775,38 @@ export class PostgresConnector implements Connector {
 
 // ── Factory ──────────────────────────────────────────────────────────────────
 
+/** SQLSTATE read_only_sql_transaction: the target refused a change in a read. */
+const PG_READ_ONLY_SQL_TRANSACTION = '25006';
+
+/**
+ * The pg wire protocol's extended mode prepares the text, and a prepared
+ * statement holds exactly one command: a batch ("…; DROP …") is refused by
+ * the target itself (SQLSTATE 42601). pg's typings omit `queryMode`, which
+ * pg 8.x reads at runtime (lib/query.js, requiresPreparation).
+ */
+interface ExtendedQueryConfig extends pg.QueryConfig {
+  readonly queryMode: 'extended';
+}
+
+const oneStatement = (text: string, values: readonly unknown[]): ExtendedQueryConfig => ({
+  text,
+  values: values as unknown[],
+  queryMode: 'extended',
+});
+
+const sqlStateOf = (err: unknown): string | undefined =>
+  err !== null && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+    ? (err as { code: string }).code
+    : undefined;
+
 /**
  * Wraps a real pg.Pool in the PgQueryExecutor surface. The factory builds
  * one of these per configured target. The host process owns the lifetime;
  * shutdown should call `.end()` to drain the pool.
  */
-class RealPgExecutor implements PgQueryExecutor {
+export class PgPoolExecutor implements PgQueryExecutor {
   constructor(private readonly pool: pg.Pool) {}
+
   async query(text: string, params: readonly unknown[]): Promise<PgQueryResult> {
     const r = await this.pool.query(text, params as unknown[]);
     return {
@@ -638,6 +815,56 @@ class RealPgExecutor implements PgQueryExecutor {
       fields: r.fields,
     };
   }
+
+  async runGoverned(
+    statement: PgGovernedStatement,
+    admit: (plan: PgStatementPlan, allowed: readonly PgRelation[]) => PgAdmission
+  ): Promise<PgGovernedOutcome> {
+    const client = await this.pool.connect();
+    try {
+      await client.query(statement.access === 'read' ? 'BEGIN READ ONLY' : 'BEGIN');
+      const resolved = await client.query(
+        oneStatement(RESOLVE_ALLOWED_TABLES_SQL, [statement.allowedTables])
+      );
+      const explained = await client.query(
+        oneStatement(`EXPLAIN (FORMAT JSON, VERBOSE) ${statement.text}`, statement.params)
+      );
+      const plan = planFromExplain(
+        (explained.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN']
+      );
+      const admission = admit(plan, resolvedRelations(resolved.rows));
+      if (!admission.ok) {
+        await client.query('ROLLBACK');
+        return { kind: 'refused', errorType: admission.errorType, detail: admission.detail };
+      }
+      const r = await client.query(oneStatement(statement.text, statement.params));
+      // A read is rolled back: whatever it touched in the session goes with it.
+      await client.query(statement.access === 'read' ? 'ROLLBACK' : 'COMMIT');
+      return {
+        kind: 'executed',
+        result: {
+          rows: r.rows as readonly Record<string, unknown>[],
+          rowCount: r.rowCount,
+          fields: r.fields,
+        },
+      };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      if (sqlStateOf(err) === PG_READ_ONLY_SQL_TRANSACTION) {
+        return {
+          kind: 'refused',
+          errorType: 'CAPABILITY_VIOLATION',
+          detail: 'the target refused a change under a read capability',
+        };
+      }
+      throw err;
+    } finally {
+      // No state across runs (outline §M): this connection is closed, never
+      // returned to the pool for another action.
+      client.release(true);
+    }
+  }
+
   async end(): Promise<void> {
     await this.pool.end();
   }
@@ -669,7 +896,7 @@ export function buildPostgresConnector(cfg: PostgresConnectorFactoryConfig): Pos
   return new PostgresConnector({
     systemType: cfg.systemType,
     dataClass: cfg.dataClass,
-    executor: new RealPgExecutor(pool),
+    executor: new PgPoolExecutor(pool),
     allowedTables: cfg.allowedTables,
     payloadsRoot: cfg.payloadsRoot,
     ...(cfg.displayLabel !== undefined ? { displayLabel: cfg.displayLabel } : {}),

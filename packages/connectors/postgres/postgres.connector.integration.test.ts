@@ -372,3 +372,71 @@ describe.skipIf(skipReason)('PostgresConnector — live integration (warehouse)'
     expect(r.errorType).toBe('CAPABILITY_VIOLATION');
   });
 });
+
+// The second line, against the real target (outline §M: "FORBIDDEN: Acting
+// outside registered scope … Holding state across runs"; engineering spec
+// §12.4 capability verbs). Each case was a live hole on 2026-12-14 (probe in
+// NEXUS-VERIFY-AND-PG-READ-GUARD-2026-12-14.md).
+describe.skipIf(skipReason)(
+  'PostgresConnector — live: a read changes nothing, one statement, no state kept',
+  () => {
+    it('refuses a read that hides a DELETE in a CTE, and the table is untouched', async () => {
+      const before = await dispatch(
+        salesFinance!,
+        'read:record:bulk',
+        'SELECT count(*)::int AS n FROM customers'
+      );
+      const r = await dispatch(
+        salesFinance!,
+        'read:record:bulk',
+        "WITH d AS (DELETE FROM customers WHERE customer_code = 'CUST-001' RETURNING 1) SELECT count(*) FROM d"
+      );
+      expect(r.status).toBe('failure');
+      expect(r.errorType).toBe('CAPABILITY_VIOLATION');
+      const after = await dispatch(
+        salesFinance!,
+        'read:record:bulk',
+        'SELECT count(*)::int AS n FROM customers'
+      );
+      expect((after.payload!['rows'] as Array<{ n: number }>)[0]!.n).toBe(
+        (before.payload!['rows'] as Array<{ n: number }>)[0]!.n
+      );
+    });
+
+    it('refuses two statements sent as one', async () => {
+      const r = await dispatch(
+        salesFinance!,
+        'read:record:bulk',
+        'SELECT 1 FROM customers LIMIT 1; SELECT 2'
+      );
+      expect(r.status).toBe('failure');
+      expect(r.errorType).toBe('POSTGRES_QUERY_ERROR');
+    });
+
+    it('refuses a catalog read whose comment names an allowed table', async () => {
+      const r = await dispatch(
+        salesFinance!,
+        'read:record:bulk',
+        'SELECT usename FROM pg_catalog.pg_user /* customers */'
+      );
+      expect(r.status).toBe('failure');
+      expect(r.errorType).toBe('TABLE_ACCESS_DENIED');
+    });
+
+    it('a setting changed inside one read does not reach the next', async () => {
+      const first = await dispatch(
+        salesFinance!,
+        'read:record:bulk',
+        "SELECT set_config('search_path', 'pg_catalog', false) AS sp FROM customers LIMIT 1"
+      );
+      expect(first.status).toBe('success');
+      const next = await dispatch(
+        salesFinance!,
+        'read:record:bulk',
+        "SELECT current_setting('search_path') AS sp FROM customers LIMIT 1"
+      );
+      expect(next.status).toBe('success');
+      expect((next.payload!['rows'] as Array<{ sp: string }>)[0]!.sp).not.toBe('pg_catalog');
+    });
+  }
+);

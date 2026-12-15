@@ -9,6 +9,10 @@
  *   - Write capability denies SELECT
  *   - Forbidden DDL (CREATE/DROP/etc) denied regardless of capability
  *   - Allow-list rejects queries against unlisted tables
+ *   - Every governed statement runs alone, in its own transaction, as a read
+ *     or a write, and Postgres's own plan names what it touches (outline §M:
+ *     "FORBIDDEN: Acting outside registered scope … Holding state across
+ *     runs"; engineering spec §12.4 capability verbs)
  *   - pg-side errors are redacted (no credentials in errorMessage)
  *   - Empty payload shape rejected with INVALID_PAYLOAD
  *   - vault.assertPresent / assertNotExpired called before any work
@@ -22,11 +26,18 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   PostgresConnector,
+  PgPoolExecutor,
+  admitPlan,
   buildPostgresConnector,
+  planFromExplain,
+  type PgGovernedStatement,
   type PgQueryExecutor,
   type PgQueryResult,
+  type PgRelation,
+  type PgStatementPlan,
   type PostgresConnectorOptions,
 } from './postgres.connector.js';
+import type pg from 'pg';
 import type {
   AgentAction,
   ExecutionGrant,
@@ -39,22 +50,50 @@ import type {
 // ── Test doubles ─────────────────────────────────────────────────────────────
 
 interface FakeExecutorState {
+  /** Statements actually executed on the target. */
   calls: Array<{ sql: string; params: readonly unknown[] }>;
+  /** Governed statements that reached the target's transaction (planned). */
+  governed: PgGovernedStatement[];
+  /** What Postgres's planner reports for the next governed statement. */
+  plan: PgStatementPlan;
   next: PgQueryResult | (() => never);
+}
+
+/** The fake target resolves an allow-list entry as `public.<name>` unless qualified. */
+function resolveOnFakeTarget(allowedTables: readonly string[]): PgRelation[] {
+  return allowedTables.map(entry => {
+    const parts = entry.replace(/"/g, '').toLowerCase().split('.');
+    return parts.length === 2
+      ? { schema: parts[0]!, name: parts[1]! }
+      : { schema: 'public', name: parts[0]! };
+  });
 }
 
 function fakeExecutor(initial: PgQueryResult | (() => never)): {
   exec: PgQueryExecutor;
   state: FakeExecutorState;
 } {
-  const state: FakeExecutorState = { calls: [], next: initial };
+  const state: FakeExecutorState = {
+    calls: [],
+    governed: [],
+    plan: { relations: [{ schema: 'public', name: 'customers' }], modifications: [] },
+    next: initial,
+  };
   const exec: PgQueryExecutor = {
-    async query(text, params) {
-      state.calls.push({ sql: text, params });
+    async query() {
+      throw new Error('a governed action never uses the diagnostics path');
+    },
+    async runGoverned(statement, admit) {
+      state.governed.push(statement);
+      const admission = admit(state.plan, resolveOnFakeTarget(statement.allowedTables));
+      if (!admission.ok) {
+        return { kind: 'refused', errorType: admission.errorType, detail: admission.detail };
+      }
+      state.calls.push({ sql: statement.text, params: statement.params });
       if (typeof state.next === 'function') {
         state.next();
       }
-      return state.next as PgQueryResult;
+      return { kind: 'executed', result: state.next as PgQueryResult };
     },
     async end() {},
   };
@@ -356,6 +395,13 @@ describe('PostgresConnector — capability enforcement', () => {
 describe('PostgresConnector — allow-list enforcement', () => {
   it('rejects a query that touches no allow-listed table', async () => {
     const { exec, state } = fakeExecutor({ rows: [], rowCount: 0 });
+    state.plan = {
+      relations: [
+        { schema: 'pg_catalog', name: 'pg_class' },
+        { schema: 'pg_catalog', name: 'pg_namespace' },
+      ],
+      modifications: [],
+    };
     const connector = buildConnector(exec, { allowedTables: ['products'] });
     const { vault } = fakeVault();
     const grant = makeGrant();
@@ -376,6 +422,7 @@ describe('PostgresConnector — allow-list enforcement', () => {
       rowCount: 1,
       fields: [{ name: 'x' }],
     });
+    state.plan = { relations: [{ schema: 'public', name: 'products' }], modifications: [] };
     const connector = buildConnector(exec, { allowedTables: ['products'] });
     const { vault } = fakeVault();
     const grant = makeGrant();
@@ -392,8 +439,10 @@ describe('PostgresConnector — allow-list enforcement', () => {
     expect(state.calls).toHaveLength(1);
   });
 
-  it('empty allow-list = no restriction', async () => {
-    const { exec } = fakeExecutor({ rows: [], rowCount: 0, fields: [] });
+  // Blueprint line 214 (default-deny); outline §M (no acting outside
+  // registered scope): no table registered, no table reachable.
+  it('an empty allow-list admits no query, and nothing reaches the target', async () => {
+    const { exec, state } = fakeExecutor({ rows: [], rowCount: 0, fields: [] });
     const connector = buildConnector(exec, { allowedTables: [] });
     const { vault } = fakeVault();
     const grant = makeGrant();
@@ -403,7 +452,427 @@ describe('PostgresConnector — allow-list enforcement', () => {
       grant,
       vault
     );
-    expect(result.status).toBe('success');
+    expect(result.status).toBe('failure');
+    expect(result.errorType).toBe('TABLE_ACCESS_DENIED');
+    expect(state.governed).toHaveLength(0);
+  });
+
+  it('a comment naming an allowed table does not admit another table', async () => {
+    const { exec, state } = fakeExecutor({ rows: [{ usename: 'x' }], rowCount: 1 });
+    // What Postgres plans for this text (lab DB, 2026-12-14): pg_user is a
+    // view over pg_catalog.pg_authid.
+    state.plan = { relations: [{ schema: 'pg_catalog', name: 'pg_authid' }], modifications: [] };
+    const connector = buildConnector(exec, { allowedTables: ['products'] });
+    const { vault } = fakeVault();
+    const grant = makeGrant();
+    await connector.redeemGrant(grant, vault);
+    const result = await connector.execute(
+      makeAction({
+        capability: 'read:record:bulk',
+        sql: 'SELECT usename FROM pg_catalog.pg_user /* products */',
+      }),
+      grant,
+      vault
+    );
+    expect(result.status).toBe('failure');
+    expect(result.errorType).toBe('TABLE_ACCESS_DENIED');
+    expect(result.errorMessage).toContain('pg_catalog.pg_authid');
+    expect(state.calls).toHaveLength(0);
+  });
+
+  it('a same-named table in another schema is not the allowed table', async () => {
+    const { exec, state } = fakeExecutor({ rows: [], rowCount: 0 });
+    state.plan = { relations: [{ schema: 'archive', name: 'products' }], modifications: [] };
+    const connector = buildConnector(exec, { allowedTables: ['products'] });
+    const { vault } = fakeVault();
+    const grant = makeGrant();
+    await connector.redeemGrant(grant, vault);
+    const result = await connector.execute(
+      makeAction({ capability: 'read:record:bulk', sql: 'SELECT * FROM archive.products' }),
+      grant,
+      vault
+    );
+    expect(result.status).toBe('failure');
+    expect(result.errorType).toBe('TABLE_ACCESS_DENIED');
+    expect(state.calls).toHaveLength(0);
+  });
+});
+
+// Engineering spec §12.4: a read capability's verb is read, query or search;
+// it changes no record. Outline §M: no acting outside registered scope.
+describe('PostgresConnector — a read changes nothing; a write is a write', () => {
+  it('runs a read capability as a read and a write capability as a write', async () => {
+    const { exec, state } = fakeExecutor({ rows: [], rowCount: 1, fields: [] });
+    const connector = buildConnector(exec);
+    const { vault } = fakeVault();
+    const grant = makeGrant();
+    await connector.redeemGrant(grant, vault);
+    await connector.execute(
+      makeAction({ capability: 'read:record:bulk', sql: 'SELECT name FROM customers' }),
+      grant,
+      vault
+    );
+    state.plan = {
+      relations: [{ schema: 'public', name: 'customers' }],
+      modifications: ['Update'],
+    };
+    await connector.execute(
+      makeAction({
+        capability: 'update:record:internal',
+        sql: 'UPDATE customers SET name = $1 WHERE customer_code = $2',
+        params: ['Acme', 'CUST-001'],
+      }),
+      grant,
+      vault
+    );
+    expect(state.governed.map(g => g.access)).toEqual(['read', 'write']);
+    expect(state.governed[1]!.params).toEqual(['Acme', 'CUST-001']);
+    expect(state.governed[0]!.allowedTables).toEqual([
+      'customers',
+      'sales_orders',
+      'invoices',
+      'products',
+    ]);
+  });
+
+  it('refuses a read whose plan changes a table (WITH … DELETE)', async () => {
+    const { exec, state } = fakeExecutor({ rows: [{ count: 5 }], rowCount: 1 });
+    state.plan = {
+      relations: [{ schema: 'public', name: 'customers' }],
+      modifications: ['Delete'],
+    };
+    const connector = buildConnector(exec);
+    const { vault } = fakeVault();
+    const grant = makeGrant();
+    await connector.redeemGrant(grant, vault);
+    const result = await connector.execute(
+      makeAction({
+        capability: 'read:record:bulk',
+        sql: 'WITH d AS (DELETE FROM customers RETURNING 1) SELECT count(*) FROM d',
+      }),
+      grant,
+      vault
+    );
+    expect(result.status).toBe('failure');
+    expect(result.errorType).toBe('CAPABILITY_VIOLATION');
+    expect(state.calls).toHaveLength(0);
+  });
+
+  it('SHOW and EXPLAIN read no record: refused under a read capability', async () => {
+    const { exec, state } = fakeExecutor({ rows: [], rowCount: 0 });
+    const connector = buildConnector(exec);
+    const { vault } = fakeVault();
+    const grant = makeGrant();
+    await connector.redeemGrant(grant, vault);
+    for (const sql of ['SHOW data_directory', 'EXPLAIN SELECT * FROM customers']) {
+      const result = await connector.execute(
+        makeAction({ capability: 'read:record:bulk', sql }),
+        grant,
+        vault
+      );
+      expect(result.status).toBe('failure');
+      expect(result.errorType).toBe('CAPABILITY_VIOLATION');
+    }
+    expect(state.governed).toHaveLength(0);
+  });
+});
+
+describe('admitPlan — what Postgres plans, against the grant and the allow-list', () => {
+  const ALLOWED: PgRelation[] = [
+    { schema: 'public', name: 'customers' },
+    { schema: 'public', name: 'invoices' },
+  ];
+  const plan = (relations: PgRelation[], modifications: string[] = []): PgStatementPlan => ({
+    relations,
+    modifications,
+  });
+
+  it('admits a read of allowed tables', () => {
+    expect(admitPlan('read', plan([ALLOWED[0]!, ALLOWED[1]!]), ALLOWED)).toEqual({ ok: true });
+  });
+
+  it('admits a write that changes an allowed table', () => {
+    expect(admitPlan('write', plan([ALLOWED[1]!], ['Update']), ALLOWED)).toEqual({ ok: true });
+  });
+
+  it('refuses a read that changes anything', () => {
+    const a = admitPlan('read', plan([ALLOWED[0]!], ['Delete']), ALLOWED);
+    expect(a.ok).toBe(false);
+    if (!a.ok) expect(a.errorType).toBe('CAPABILITY_VIOLATION');
+  });
+
+  it('refuses a write that changes nothing', () => {
+    const a = admitPlan('write', plan([ALLOWED[0]!]), ALLOWED);
+    expect(a.ok).toBe(false);
+    if (!a.ok) expect(a.errorType).toBe('CAPABILITY_VIOLATION');
+  });
+
+  it('refuses when any one relation is outside the allow-list', () => {
+    const a = admitPlan(
+      'read',
+      plan([ALLOWED[0]!, { schema: 'pg_catalog', name: 'pg_authid' }]),
+      ALLOWED
+    );
+    expect(a.ok).toBe(false);
+    if (!a.ok) {
+      expect(a.errorType).toBe('TABLE_ACCESS_DENIED');
+      expect(a.detail).toContain('pg_catalog.pg_authid');
+    }
+  });
+
+  it('refuses everything when the allow-list resolves to nothing on the target', () => {
+    const a = admitPlan('read', plan([ALLOWED[0]!]), []);
+    expect(a.ok).toBe(false);
+    if (!a.ok) expect(a.errorType).toBe('TABLE_ACCESS_DENIED');
+  });
+});
+
+// The JSON below is what the lab Postgres returned on 2026-12-14 for
+// EXPLAIN (FORMAT JSON, VERBOSE), trimmed to the keys the walk reads.
+describe('planFromExplain — every relation and every change Postgres plans', () => {
+  it('names the catalog table behind a view, whatever a comment says', () => {
+    const json = [
+      {
+        Plan: {
+          'Node Type': 'Seq Scan',
+          'Relation Name': 'pg_authid',
+          Schema: 'pg_catalog',
+          Alias: 'pg_authid',
+        },
+      },
+    ];
+    expect(planFromExplain(json)).toEqual({
+      relations: [{ schema: 'pg_catalog', name: 'pg_authid' }],
+      modifications: [],
+    });
+  });
+
+  it('finds a change nested in a CTE', () => {
+    const json = [
+      {
+        Plan: {
+          'Node Type': 'Aggregate',
+          Plans: [
+            {
+              'Node Type': 'ModifyTable',
+              Operation: 'Delete',
+              'Parent Relationship': 'InitPlan',
+              'Relation Name': 'customers',
+              Schema: 'public',
+              Plans: [{ 'Node Type': 'Result' }],
+            },
+            { 'Node Type': 'CTE Scan', 'CTE Name': 'd', Alias: 'd' },
+          ],
+        },
+      },
+    ];
+    expect(planFromExplain(json)).toEqual({
+      relations: [{ schema: 'public', name: 'customers' }],
+      modifications: ['Delete'],
+    });
+  });
+
+  it('lists a relation once however often the plan scans it', () => {
+    const json = [
+      {
+        Plan: {
+          'Node Type': 'Hash Join',
+          Plans: [
+            { 'Node Type': 'Seq Scan', 'Relation Name': 'invoices', Schema: 'public' },
+            { 'Node Type': 'Index Scan', 'Relation Name': 'invoices', Schema: 'public' },
+          ],
+        },
+      },
+    ];
+    expect(planFromExplain(json).relations).toEqual([{ schema: 'public', name: 'invoices' }]);
+  });
+
+  it('refuses a plan it cannot read', () => {
+    expect(() => planFromExplain(null)).toThrow();
+    expect(() => planFromExplain([{ NotAPlan: 1 }])).toThrow();
+    expect(() =>
+      planFromExplain([{ Plan: { 'Node Type': 'Seq Scan', 'Relation Name': 'x' } }])
+    ).toThrow(/schema/);
+  });
+});
+
+// Outline §M: "FORBIDDEN: … Holding state across runs." The governed
+// statement runs alone (extended protocol: one statement), in its own
+// transaction (READ ONLY for a read, rolled back), on a connection that is
+// destroyed afterwards.
+describe('PgPoolExecutor — one statement, its own transaction, no state kept', () => {
+  type Sent = { text: string; values?: unknown; queryMode?: string };
+
+  function fakePool(
+    respond: (q: Sent) => Partial<pg.QueryResult> | Promise<Partial<pg.QueryResult>>
+  ): { pool: pg.Pool; sent: Sent[]; released: unknown[] } {
+    const sent: Sent[] = [];
+    const released: unknown[] = [];
+    const client = {
+      async query(cfg: string | Sent) {
+        const q: Sent = typeof cfg === 'string' ? { text: cfg } : cfg;
+        sent.push(q);
+        return respond(q);
+      },
+      release(arg?: unknown) {
+        released.push(arg);
+      },
+    };
+    const pool = {
+      async connect() {
+        return client;
+      },
+      async query() {
+        throw new Error('a governed statement never uses pool.query');
+      },
+      async end() {},
+    };
+    return { pool: pool as unknown as pg.Pool, sent, released };
+  }
+
+  const EXPLAIN_CUSTOMERS = {
+    rows: [
+      {
+        'QUERY PLAN': [
+          { Plan: { 'Node Type': 'Seq Scan', 'Relation Name': 'customers', Schema: 'public' } },
+        ],
+      },
+    ],
+  };
+  const RESOLVED = { rows: [{ nspname: 'public', relname: 'customers' }] };
+
+  function answer(statementResult: () => Partial<pg.QueryResult>, explain = EXPLAIN_CUSTOMERS) {
+    return (q: Sent): Partial<pg.QueryResult> => {
+      if (q.text.includes('to_regclass')) return RESOLVED;
+      if (q.text.startsWith('EXPLAIN')) return explain;
+      if (/^(BEGIN|ROLLBACK|COMMIT)/.test(q.text)) return { rows: [] };
+      return statementResult();
+    };
+  }
+
+  const READ: PgGovernedStatement = {
+    access: 'read',
+    text: 'SELECT name FROM customers WHERE region = $1',
+    params: ['west'],
+    allowedTables: ['customers'],
+  };
+
+  it('a read: READ ONLY, resolved allow-list, plan, the one statement, rolled back, connection destroyed', async () => {
+    const { pool, sent, released } = fakePool(
+      answer(() => ({ rows: [{ name: 'Acme' }], rowCount: 1, fields: [] }))
+    );
+    const outcome = await new PgPoolExecutor(pool).runGoverned(READ, admitPlan.bind(null, 'read'));
+    expect(outcome.kind).toBe('executed');
+    expect(sent.map(q => q.text)).toEqual([
+      'BEGIN READ ONLY',
+      expect.stringContaining('to_regclass'),
+      'EXPLAIN (FORMAT JSON, VERBOSE) SELECT name FROM customers WHERE region = $1',
+      'SELECT name FROM customers WHERE region = $1',
+      'ROLLBACK',
+    ]);
+    expect(sent[1]!.values).toEqual([['customers']]);
+    for (const q of [sent[1]!, sent[2]!, sent[3]!]) expect(q.queryMode).toBe('extended');
+    expect(sent[2]!.values).toEqual(['west']);
+    expect(sent[3]!.values).toEqual(['west']);
+    expect(released).toEqual([true]);
+  });
+
+  it('a write: its own transaction, committed, connection destroyed', async () => {
+    const explainUpdate = {
+      rows: [
+        {
+          'QUERY PLAN': [
+            {
+              Plan: {
+                'Node Type': 'ModifyTable',
+                Operation: 'Update',
+                'Relation Name': 'customers',
+                Schema: 'public',
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const { pool, sent, released } = fakePool(
+      answer(() => ({ rows: [], rowCount: 1, fields: [] }), explainUpdate)
+    );
+    const write: PgGovernedStatement = {
+      access: 'write',
+      text: 'UPDATE customers SET name = $1 WHERE customer_code = $2',
+      params: ['Acme', 'CUST-001'],
+      allowedTables: ['customers'],
+    };
+    const outcome = await new PgPoolExecutor(pool).runGoverned(
+      write,
+      admitPlan.bind(null, 'write')
+    );
+    expect(outcome.kind).toBe('executed');
+    expect(sent[0]!.text).toBe('BEGIN');
+    expect(sent[sent.length - 1]!.text).toBe('COMMIT');
+    expect(released).toEqual([true]);
+  });
+
+  it('refused by the plan: the statement is never sent, rolled back, connection destroyed', async () => {
+    const explainCatalog = {
+      rows: [
+        {
+          'QUERY PLAN': [
+            {
+              Plan: { 'Node Type': 'Seq Scan', 'Relation Name': 'pg_authid', Schema: 'pg_catalog' },
+            },
+          ],
+        },
+      ],
+    };
+    const { pool, sent, released } = fakePool(
+      answer(() => {
+        throw new Error('the statement must not be sent');
+      }, explainCatalog)
+    );
+    const outcome = await new PgPoolExecutor(pool).runGoverned(
+      { ...READ, text: 'SELECT usename FROM pg_catalog.pg_user /* customers */', params: [] },
+      admitPlan.bind(null, 'read')
+    );
+    expect(outcome).toMatchObject({ kind: 'refused', errorType: 'TABLE_ACCESS_DENIED' });
+    expect(sent.map(q => q.text).filter(t => t.startsWith('SELECT usename'))).toEqual([]);
+    expect(sent[sent.length - 1]!.text).toBe('ROLLBACK');
+    expect(released).toEqual([true]);
+  });
+
+  it("the target's read-only refusal (SQLSTATE 25006) is a capability violation", async () => {
+    const { pool, sent, released } = fakePool(
+      answer(() => {
+        throw Object.assign(new Error('cannot execute DELETE in a read-only transaction'), {
+          code: '25006',
+        });
+      })
+    );
+    const outcome = await new PgPoolExecutor(pool).runGoverned(READ, admitPlan.bind(null, 'read'));
+    expect(outcome).toMatchObject({ kind: 'refused', errorType: 'CAPABILITY_VIOLATION' });
+    expect(sent[sent.length - 1]!.text).toBe('ROLLBACK');
+    expect(released).toEqual([true]);
+  });
+
+  it('any other error is rethrown, after rollback, connection destroyed', async () => {
+    const { pool, sent, released } = fakePool(
+      answer(() => {
+        throw Object.assign(
+          new Error('cannot insert multiple commands into a prepared statement'),
+          {
+            code: '42601',
+          }
+        );
+      })
+    );
+    await expect(
+      new PgPoolExecutor(pool).runGoverned(
+        { ...READ, text: 'SELECT 1 FROM customers; SELECT 2' },
+        admitPlan.bind(null, 'read')
+      )
+    ).rejects.toThrow(/multiple commands/);
+    expect(sent[sent.length - 1]!.text).toBe('ROLLBACK');
+    expect(released).toEqual([true]);
   });
 });
 

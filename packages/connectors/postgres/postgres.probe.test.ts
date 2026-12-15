@@ -32,6 +32,9 @@ function connectorWith(
       calls.push(call);
       return respond(call);
     },
+    async runGoverned() {
+      throw new Error('a probe never takes the governed path');
+    },
     async end() {},
   };
   const connector = new PostgresConnector({
@@ -78,11 +81,22 @@ describe('PostgresConnector.probe', () => {
 });
 
 describe('PostgresConnector.testConnection', () => {
-  it('is ok when every allow-listed table exists', async () => {
+  // One allow-list, one meaning: an entry is present when the target resolves
+  // it to a table, by the same query the governed path uses to admit a plan.
+  const resolved = (entry: string, schema: string | null, name: string | null) => ({
+    entry,
+    nspname: schema,
+    relname: name,
+  });
+
+  it('is ok when every allow-listed table resolves on the target', async () => {
     const { connector, calls } = connectorWith(call =>
       call.sql.startsWith('SELECT 1')
         ? rows([{ ok: 1 }])
-        : rows([{ table_name: 'inventory' }, { table_name: 'locations' }])
+        : rows([
+            resolved('inventory', 'public', 'inventory'),
+            resolved('locations', 'public', 'locations'),
+          ])
     );
     const result = await connector.testConnection();
     expect(result.ok).toBe(true);
@@ -92,15 +106,17 @@ describe('PostgresConnector.testConnection', () => {
     ]);
     expect(result.missingTables).toEqual([]);
     expect(result.error).toBeUndefined();
-    // Second statement reads the catalog only, parameterised.
+    // Second statement resolves the entries as written, parameterised.
     expect(calls).toHaveLength(2);
-    expect(calls[1]!.sql).toMatch(/^SELECT table_name FROM information_schema\.tables/);
+    expect(calls[1]!.sql).toMatch(/to_regclass/);
     expect(calls[1]!.params).toEqual([['inventory', 'locations']]);
   });
 
-  it('is not ok and names the table when an allow-listed table is missing', async () => {
+  it('is not ok and names the table when an allow-listed table does not resolve', async () => {
     const { connector } = connectorWith(call =>
-      call.sql.startsWith('SELECT 1') ? rows([{ ok: 1 }]) : rows([{ table_name: 'inventory' }])
+      call.sql.startsWith('SELECT 1')
+        ? rows([{ ok: 1 }])
+        : rows([resolved('inventory', 'public', 'inventory'), resolved('locations', null, null)])
     );
     const result = await connector.testConnection();
     expect(result.ok).toBe(false);
@@ -111,16 +127,18 @@ describe('PostgresConnector.testConnection', () => {
     ]);
   });
 
-  it('matches table names case-insensitively and ignores a schema qualifier', async () => {
+  it('sends each entry as written and lets the target resolve it', async () => {
     const { connector, calls } = connectorWith(
       call =>
-        call.sql.startsWith('SELECT 1') ? rows([{ ok: 1 }]) : rows([{ table_name: 'inventory' }]),
+        call.sql.startsWith('SELECT 1')
+          ? rows([{ ok: 1 }])
+          : rows([resolved('public.Inventory', 'public', 'inventory')]),
       ['public.Inventory']
     );
     const result = await connector.testConnection();
     expect(result.ok).toBe(true);
     expect(result.tables).toEqual([{ table: 'public.Inventory', present: true }]);
-    expect(calls[1]!.params).toEqual([['inventory']]);
+    expect(calls[1]!.params).toEqual([['public.Inventory']]);
   });
 
   it('is not ok, with a redacted error and no catalog read, when the target is unreachable', async () => {
