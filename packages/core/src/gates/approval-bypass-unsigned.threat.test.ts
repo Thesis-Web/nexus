@@ -107,6 +107,9 @@ describe('Threat: Approval Bypass — Unsigned Response (spec §13.6)', () => {
 
     const fakeChannel: ApprovalChannel = {
       channelId: 'test-channel',
+      // The channel names the decider (approval-ux AMEND Q5), so this test
+      // reaches the threat it is about, not the disabled-channel refusal.
+      approverIds: ['approver-01'],
       dispatch: async () => {},
       awaitDecision: async () => unsignedResponse,
     };

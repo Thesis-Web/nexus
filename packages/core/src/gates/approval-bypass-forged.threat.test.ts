@@ -121,6 +121,9 @@ describe('Threat: Approval Bypass — Forged Response (spec §13.6)', () => {
     // Channel returns the forged response immediately
     const fakeChannel: ApprovalChannel = {
       channelId: 'test-channel',
+      // The channel names the decider (approval-ux AMEND Q5), so this test
+      // reaches the threat it is about, not the disabled-channel refusal.
+      approverIds: ['approver-01'],
       dispatch: async () => {},
       awaitDecision: async () => forgedResponse,
     };
