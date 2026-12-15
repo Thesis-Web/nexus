@@ -87,6 +87,11 @@ export interface RunClosedSnapshot {
   readonly runClosed: boolean;
   readonly finalOutcome: string | null;
   readonly closeReason: string | null;
+  /**
+   * The compiled body as the workspace serves it: the `final_response`
+   * event's body on the run's SSE stream (event ticket, workspace spec
+   * §7.7). Null when the run closed without a final response.
+   */
   readonly artifactBody: string | null;
   readonly ledgerEvents: ReadonlyArray<{ eventType: string; detail: Record<string, unknown> }>;
 }
@@ -313,6 +318,55 @@ export async function bootHarness(opts?: {
     return data.data as T;
   }
 
+  // Spec 2026-05-23 §5.6 Test 4, "workspace can serve the result": the
+  // browser gets the compiled body in the run's `final_response` event over
+  // the SSE stream, which replays the run's ledger on connect (workspace
+  // spec §7.7: a single-use event ticket, sent as a Bearer header).
+  async function readServedFinalBody(jwt: string, runId: string): Promise<string | null> {
+    const run = encodeURIComponent(runId);
+    const { ticketId } = await postJson<{ ticketId: string }>(
+      `/workspace/runs/${run}/event-ticket`,
+      jwt,
+      {}
+    );
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 15_000);
+    try {
+      const res = await fetch(`${baseUrl}/sse/runs/${run}`, {
+        headers: { Authorization: `Bearer ${ticketId}` },
+        signal: ac.signal,
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(`harness: GET /sse/runs/${runId} → ${res.status}`);
+      }
+      const decoder = new TextDecoder();
+      let buffer = '';
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let end: number;
+        while ((end = buffer.indexOf('\n\n')) >= 0) {
+          const frame = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          const data = frame.split('\n').find(l => l.startsWith('data: '));
+          if (!data) continue;
+          const ev = JSON.parse(data.slice('data: '.length)) as {
+            type?: string;
+            detail?: Record<string, unknown>;
+          };
+          if (ev.type === 'final_response') {
+            const body = ev.detail?.['body'];
+            return typeof body === 'string' ? body : null;
+          }
+          if (ev.type === 'run_closed') return null;
+        }
+      }
+      throw new Error(`harness: SSE for run ${runId} ended before final_response`);
+    } finally {
+      clearTimeout(timer);
+      ac.abort();
+    }
+  }
+
   async function getJson<T>(p: string, jwt: string): Promise<T> {
     const res = await fetch(baseUrl + p, {
       headers: { Authorization: `Bearer ${jwt}` },
@@ -401,6 +455,7 @@ export async function bootHarness(opts?: {
       const timeoutMs = opts2?.timeoutMs ?? 90_000;
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
+        let closed: RunClosedSnapshot | null = null;
         try {
           const snap = await getJson<{
             status?: 'open' | 'closed';
@@ -426,7 +481,7 @@ export async function bootHarness(opts?: {
             const finalOutcome = closeEvent
               ? ((closeEvent.detail['finalOutcome'] as string | undefined) ?? null)
               : null;
-            return {
+            closed = {
               runId,
               runClosed: snap.status === 'closed',
               finalOutcome,
@@ -437,6 +492,14 @@ export async function bootHarness(opts?: {
           }
         } catch {
           // Run record may not yet exist; keep polling.
+        }
+        if (closed !== null) {
+          // Outside the polling catch: a stream that cannot serve a body the
+          // ledger holds is a failure, never a quiet null.
+          const hasFinal = closed.ledgerEvents.some(e => e.eventType === 'final_response');
+          return hasFinal
+            ? { ...closed, artifactBody: await readServedFinalBody(jwt, runId) }
+            : closed;
         }
         await new Promise(r => setTimeout(r, 500));
       }

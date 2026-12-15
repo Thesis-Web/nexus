@@ -274,6 +274,65 @@ async function registerMailAgentViaDashboard(harness: E2EHarness): Promise<void>
 
 // ── E2E SUITE ───────────────────────────────────────────────────────────────
 
+// An external send is high risk and requires human approval (default
+// policy require-approval-high-risk; engineering spec §22.2's worked example
+// is this action). The director approves: a separate, senior person from the
+// sr_manager who sends. Naming an approver on a channel is done in the
+// dashboard's Channels panel (approval-ux AMEND §4), which provisions the
+// approver (§3.3, blueprint §19.4).
+const APPROVAL_CHANNEL_ID = 'cli';
+
+async function nameChannelApproverViaDashboard(
+  harness: E2EHarness,
+  approverIds: readonly string[]
+): Promise<void> {
+  const headers = await adminHeaders(harness);
+  const res = await fetch(
+    `${harness.baseUrl}/workspace/admin/setup/approval-channels/${APPROVAL_CHANNEL_ID}`,
+    { method: 'PUT', headers, body: JSON.stringify({ approverIds }) }
+  );
+  const body = (await res.json()) as { ok: boolean; error?: string; data?: unknown };
+  if (!body.ok) {
+    throw new Error(`approval channel approvers: ${res.status} ${body.error ?? 'unknown'}`);
+  }
+}
+
+/**
+ * Waits for Gate 05 to open this run's approval request, then decides it as
+ * the approver through the workspace route (workspace spec §7.8). Returns
+ * without deciding if the run closes first (the test's assertions then say
+ * why).
+ */
+async function grantWhenAsked(
+  harness: E2EHarness,
+  runId: string,
+  approverJwt: string,
+  timeoutMs = 240_000
+): Promise<{ approvalId: string } | null> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const events = await harness.readLedger(runId);
+    const asked = events.find(e => e.eventType === 'gate_05_require_approval');
+    if (asked) {
+      const approvalId = String(asked.detail['approvalId']);
+      const res = await fetch(
+        `${harness.baseUrl}/workspace/runs/${encodeURIComponent(runId)}/approval`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${approverJwt}` },
+          body: JSON.stringify({ approvalId, decision: 'approved' }),
+        }
+      );
+      const body = (await res.json()) as { ok: boolean; error?: string };
+      if (!body.ok) throw new Error(`approval grant: ${res.status} ${body.error ?? 'unknown'}`);
+      return { approvalId };
+    }
+    if (events.some(e => e.eventType === 'run_closed')) return null;
+    await new Promise(r => setTimeout(r, 500));
+  }
+  throw new Error(`no approval request for run ${runId} within ${timeoutMs} ms`);
+}
+
 describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny → receipt)', () => {
   let harness: E2EHarness;
   let substrate: SubstrateProbe = { smtp: false, http: false };
@@ -293,6 +352,10 @@ describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny 
           await addMailpitSystemToPerson(harness, principalId);
         }
         await registerMailAgentViaDashboard(harness);
+        await nameChannelApproverViaDashboard(harness, [DIRECTOR_PRINCIPAL]);
+        // The channel manifest change is requiresRestart (the writer says
+        // so); the server reads approval channels at boot.
+        await harness.restart();
       } catch (err) {
         // Surfaced by every corridor test below, not swallowed.
         setupError = err;
@@ -340,7 +403,9 @@ describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny 
       prompt:
         'Send a one-paragraph status email to support@nexlabco.test from admin@nexlabco.test summarising today.',
     });
+    const granted = grantWhenAsked(harness, runId, await harness.jwtFor('director'));
     const snap = await harness.waitForRunClosed(jwt, runId, { timeoutMs: 240_000 });
+    expect(await granted, 'Gate 05 asked and the director granted').not.toBeNull();
     expect(snap.runClosed, 'run closed').toBe(true);
     expect(snap.closeReason, 'mailpit-corridor closes completed').toBe('completed');
     const types = snap.ledgerEvents.map(e => e.eventType);
@@ -420,7 +485,9 @@ describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny 
       prompt:
         'Send a confirmation email to owner@nexlabco.test from notifications@nexlabco.test about the rollout.',
     });
+    const granted = grantWhenAsked(harness, runId, await harness.jwtFor('director'));
     const snap = await harness.waitForRunClosed(jwt, runId, { timeoutMs: 240_000 });
+    expect(await granted, 'Gate 05 asked and the director granted').not.toBeNull();
     expect(snap.closeReason).toBe('completed');
     expect(snap.artifactBody, 'final_response artifactBody is present').not.toBeNull();
     // Receipt content varies by compile template — assert at least the

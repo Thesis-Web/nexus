@@ -508,12 +508,9 @@ describe('E2E Category 12 — Hard Law surfaces', () => {
     expect(mailboxIdsForWarehouse.has(warehouseMailboxId)).toBe(true);
 
     // End-to-end completion proof — assert the final_response ledger
-    // event fired (the harness's RunClosedSnapshot.artifactBody is
-    // structurally null because the snapshot doesn't fetch artifact
-    // payload over HTTP; the ledger event is the on-disk truth that
-    // compile triggered and dispatched a final response back through
-    // the workspace). Existing single-agent tests in 03-nxs-single
-    // use the same ledger-event proof of completion.
+    // event fired: the on-disk truth that compile triggered and dispatched
+    // a final response back through the workspace. Existing single-agent
+    // tests in 03-nxs-single use the same ledger-event proof of completion.
     const types = ledger.map(e => e.eventType);
     expect(types, 'final_response event present (compile → return fired)').toContain(
       'final_response'
