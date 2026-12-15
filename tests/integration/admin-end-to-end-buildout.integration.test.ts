@@ -254,6 +254,8 @@ describe('admin writer-chain composition (AMEND §1.F scoped E2E)', () => {
         channelId: 'cli-default',
         channelType: 'cli',
         configuration: { promptText: 'Approve?' },
+        // approval-ux AMEND Q5: a channel names its approvers (APP-01).
+        approverIds: [ADMIN_PID],
         enabled: true,
       }),
     });

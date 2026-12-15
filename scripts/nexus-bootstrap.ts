@@ -39,7 +39,6 @@ import type {
   PrincipalRegistry,
   IdentityProviderFactory,
   ConnectorFactory,
-  ApprovalChannelFactory,
   NvgTransportContext,
   ModelEndpoint,
   NonEmpty,
@@ -94,6 +93,7 @@ import { IdentityProviderFactoryRegistry } from '../packages/core/src/manifest/i
 import { ConnectorFactoryRegistry } from '../packages/core/src/manifest/connectors/connector-factory-registry.js';
 import { ApprovalChannelFactoryRegistry } from '../packages/core/src/manifest/channels/channel-factory-registry.js';
 
+import { registerStoreChannelKinds } from '../packages/core/src/approval/channels/store-channels.js';
 // ── Core: factory registries — externals 5 (§5.1) ───────────────────────────
 import { WorkspaceFactoryRegistry } from '../packages/core/src/manifest/workspace/workspace-factory-registry.js';
 import { OrchestratorFactoryRegistry } from '../packages/core/src/manifest/orchestrators/orchestrator-factory-registry.js';
@@ -375,17 +375,10 @@ export async function bootstrap(trailDir: string): Promise<BootstrapResult> {
   connectorFactoryRegistry.register(new MailpitConnectorFactory());
 
   // 1d. Approval channel factory registry (§12.3.47)
+  // cli and dashboard are store-backed: the serve path builds them from the
+  // loaded records with buildStoreApprovalChannels (approval-ux AMEND §3.3).
   const channelFactoryRegistry = new ApprovalChannelFactoryRegistry();
-  const cliChannelFactory: ApprovalChannelFactory = {
-    channelType: 'cli' as NonEmpty,
-    create: async (_config: Record<string, unknown>) => {
-      throw new Error(
-        'CLI approval channel construction is handled by the approval subsystem, ' +
-          'not by the manifest loader.'
-      );
-    },
-  };
-  channelFactoryRegistry.register(cliChannelFactory);
+  registerStoreChannelKinds(channelFactoryRegistry);
 
   // 1e. Workspace factory registry (§5.1)
   const workspaceFactoryRegistry = new WorkspaceFactoryRegistry();

@@ -293,6 +293,11 @@ export const DENIAL_CODE = {
   APPROVAL_SIG_INVALID: 'approval_response_signature_invalid',
   APPROVAL_CONFIG_MISSING: 'approval_config_missing',
   APPROVAL_CHANNEL_NOT_FOUND: 'approval_channel_not_found',
+  // AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §3.1 (Q5): a channel that
+  // names no approvers is disabled; a decision from an approver the channel
+  // does not name is rejected.
+  APPROVAL_CHANNEL_DISABLED: 'approval_channel_disabled',
+  APPROVAL_RESPONSE_REJECTED: 'approval_response_rejected',
   // Gate 06
   CONNECTOR_NOT_REGISTERED: 'connector_not_registered',
   CONNECTOR_CAP_UNSUPPORTED: 'connector_capability_unsupported',

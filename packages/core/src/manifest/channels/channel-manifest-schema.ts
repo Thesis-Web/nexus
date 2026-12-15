@@ -23,6 +23,10 @@ export const ApprovalChannelManifestEntrySchema = z
     channelId: NonEmptyStringSchema,
     channelType: NonEmptyStringSchema,
     configuration: z.record(z.unknown()),
+    // AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §2.1 (Q5): MANDATORY.
+    // The principals who may decide this channel's requests. Empty is
+    // allowed here and means the channel is disabled (Gate 05 fails closed).
+    approverIds: z.array(NonEmptyStringSchema),
     enabled: z.boolean(),
   })
   .strict();

@@ -137,6 +137,7 @@ function renderSurface(
         <ChannelSetupPanel
           {...(data ? { data } : {})}
           elevatedSessionId={elevatedSessionId}
+          {...(catalog ? { catalog } : {})}
           onCatalogReload={onCatalogReload}
         />
       );

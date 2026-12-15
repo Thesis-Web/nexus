@@ -349,11 +349,21 @@ const IdentityProviderUpdateSchema = z
 // Panel renders the four canonical discriminator types cli/webhook/slack/
 // dashboard; configuration is record(unknown) at the writer boundary so
 // other factory-registered types stay editable.
+// AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §3.2 (APP-01): a channel
+// is saved only with the approvers it names. The loader accepts an empty
+// list (a disabled channel, fail-closed at Gate 05); the writer never
+// produces one.
+const ApproverIdsSchema = z
+  .array(z.string().min(1))
+  .min(1, 'approval_channel_invalid: a channel must name at least one approver')
+  .refine(ids => new Set(ids).size === ids.length, 'approval_channel_invalid: duplicate approver');
+
 const ApprovalChannelCreateSchema = z
   .object({
     channelId: z.string().min(1),
     channelType: z.string().min(1),
     configuration: z.record(z.unknown()),
+    approverIds: ApproverIdsSchema,
     enabled: z.boolean(),
   })
   .strict();
@@ -362,6 +372,7 @@ const ApprovalChannelUpdateSchema = z
   .object({
     channelType: z.string().min(1).optional(),
     configuration: z.record(z.unknown()).optional(),
+    approverIds: ApproverIdsSchema.optional(),
     enabled: z.boolean().optional(),
   })
   .strict();

@@ -38,6 +38,8 @@ import {
   SimpleConnectorRegistry,
   SimpleChannelRegistry,
   SqliteApproverRegistry,
+  SqlitePendingApprovalStore,
+  buildStoreApprovalChannels,
   loadPolicyBundleSet,
   BakedDelegationMint,
   validateConnectorManifestEntry,
@@ -2308,6 +2310,7 @@ const program = createCli({
       );
     }
     const nxsApproverRegistry = new SqliteApproverRegistry(coreDeps.db);
+    const nxsApprovalStore = new SqlitePendingApprovalStore(coreDeps.db);
 
     // CLAUDE-CODE-ADMIN-PANELS-PHASE-D §3c — derive a public-safe
     // policy summary the modes panel can show without re-reading the
@@ -2353,7 +2356,15 @@ const program = createCli({
         getPostgresConnectors(),
         getMailpitConnectors()
       );
+      // Approval channels from the signed channel manifest, decided through
+      // the same pending-approvals table the management API and the
+      // workspace approval bridge resolve (spec §20.5/§20.6). Each names
+      // its approvers; Gate 05 refuses a channel that names none
+      // (AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 Q5).
       const channelRegistry = new SimpleChannelRegistry();
+      for (const ch of buildStoreApprovalChannels(br.externals.channelRecords, nxsApprovalStore)) {
+        channelRegistry.register(ch);
+      }
 
       return {
         sessionId: action.sessionId,

@@ -198,6 +198,7 @@ describe('Gate 05 — Approval', () => {
     const channel: ApprovalChannel = {
       channelId: 'cli',
       channelVersion: 'v0.1.0',
+      approverIds: ['approver-001'],
       dispatch: vi.fn().mockResolvedValue(undefined),
       awaitDecision: vi.fn().mockResolvedValue(null),
     };
@@ -237,6 +238,7 @@ describe('Gate 05 — Approval', () => {
     const channel: ApprovalChannel = {
       channelId: 'cli',
       channelVersion: 'v0.1.0',
+      approverIds: ['approver-001'],
       dispatch: vi.fn().mockResolvedValue(undefined),
       awaitDecision: vi.fn().mockResolvedValue(response),
     };
@@ -272,6 +274,7 @@ describe('Gate 05 — Approval', () => {
     const channel: ApprovalChannel = {
       channelId: 'cli',
       channelVersion: 'v0.1.0',
+      approverIds: ['approver-001'],
       dispatch: vi.fn().mockResolvedValue(undefined),
       awaitDecision: vi.fn().mockResolvedValue(response),
     };
@@ -309,6 +312,7 @@ describe('Gate 05 — Approval', () => {
     const channel: ApprovalChannel = {
       channelId: 'cli',
       channelVersion: 'v0.1.0',
+      approverIds: ['approver-001'],
       dispatch: vi.fn().mockResolvedValue(undefined),
       awaitDecision: vi.fn().mockResolvedValue(null),
     };
@@ -341,6 +345,7 @@ describe('Gate 05 — Approval', () => {
     const channel: ApprovalChannel = {
       channelId: 'cli',
       channelVersion: 'v0.1.0',
+      approverIds: ['approver-001'],
       dispatch: vi.fn().mockResolvedValue(undefined),
       awaitDecision: vi.fn().mockResolvedValue(null),
     };
@@ -350,5 +355,134 @@ describe('Gate 05 — Approval', () => {
     // Gate still produces the same pass/deny without a ledger wired.
     expect(result.decision.outcome).toBe('deny');
     expect(result.decision.denialCode).toBe(DENIAL_CODE.APPROVAL_TIMEOUT);
+  });
+});
+
+// ── AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 (RATIFIED) — Q5 ────────
+// A channel names its approvers (§2.1, approverIds MANDATORY). An empty list
+// is a disabled channel: NXS fails closed before any request is opened
+// (§3.1 "Critical"; APP-02). A grant counts only from an approver the channel
+// names, after the signature verifies (§3.1 step 4; APP-03, APP-04).
+describe('Gate 05 — approver scope (approval-ux AMEND Q5)', () => {
+  async function signedResponse(approverId: string, decision = APPROVAL_DECISION_LABEL.APPROVED) {
+    const priv = ed.utils.randomPrivateKey();
+    const publicKey = Buffer.from(await ed.getPublicKey(priv)).toString('base64url');
+    const body: Omit<ApprovalResponse, 'signature'> = {
+      approvalId: 'apr-scope',
+      decidedBy: approverId,
+      decision,
+      decidedAt: NOW,
+      channel: 'cli',
+      note: null,
+    };
+    const bodyStr = JSON.stringify(Object.fromEntries(Object.entries(body).sort()));
+    const sig = await ed.sign(new TextEncoder().encode(bodyStr), priv);
+    return {
+      response: { ...body, signature: Buffer.from(sig).toString('base64url') } as ApprovalResponse,
+      publicKey,
+    };
+  }
+
+  function scopedChannel(
+    approverIds: string[],
+    response: ApprovalResponse | null
+  ): ApprovalChannel {
+    return {
+      channelId: 'cli',
+      channelVersion: 'v0.1.0',
+      approverIds,
+      dispatch: vi.fn().mockResolvedValue(undefined),
+      awaitDecision: vi.fn().mockResolvedValue(response),
+    } as ApprovalChannel;
+  }
+
+  it('APP-02: a channel with no approvers is disabled; nothing is dispatched', async () => {
+    const gate = new ApprovalGate(await loadControlPlaneKey());
+    const channel = scopedChannel([], null);
+    const result = await gate.evaluate(baseAction(), makeCtx(channel, makeTemplate('cli')), []);
+    expect(result.decision.outcome).toBe('deny');
+    expect(result.decision.denialCode).toBe(DENIAL_CODE.APPROVAL_CHANNEL_DISABLED);
+    expect(channel.dispatch).not.toHaveBeenCalled();
+    expect(channel.awaitDecision).not.toHaveBeenCalled();
+  });
+
+  it('APP-03: a validly signed grant from a registered approver the channel does not name is rejected', async () => {
+    const gate = new ApprovalGate(await loadControlPlaneKey());
+    const { response, publicKey } = await signedResponse('approver-outsider');
+    const ctx = makeCtx(scopedChannel(['approver-001'], response), makeTemplate('cli'));
+    (ctx as Record<string, unknown>).approverRegistry = {
+      getPublicKey: vi.fn().mockResolvedValue(publicKey),
+      register: vi.fn(),
+    };
+    const result = await gate.evaluate(baseAction(), ctx, []);
+    expect(result.decision.outcome).toBe('deny');
+    expect(result.decision.denialCode).toBe(DENIAL_CODE.APPROVAL_RESPONSE_REJECTED);
+    expect(result.approvalResponse?.decidedBy).toBe('approver-outsider');
+  });
+
+  it('APP-03: a deny from an approver the channel does not name is rejected too (not counted)', async () => {
+    const gate = new ApprovalGate(await loadControlPlaneKey());
+    const { response, publicKey } = await signedResponse(
+      'approver-outsider',
+      APPROVAL_DECISION_LABEL.DENIED
+    );
+    const ctx = makeCtx(scopedChannel(['approver-001'], response), makeTemplate('cli'));
+    (ctx as Record<string, unknown>).approverRegistry = {
+      getPublicKey: vi.fn().mockResolvedValue(publicKey),
+      register: vi.fn(),
+    };
+    const result = await gate.evaluate(baseAction(), ctx, []);
+    expect(result.decision.denialCode).toBe(DENIAL_CODE.APPROVAL_RESPONSE_REJECTED);
+  });
+
+  it('a timed-out answer from the channel is a timeout deny, never a pass', async () => {
+    const gate = new ApprovalGate(await loadControlPlaneKey());
+    const timedOut: ApprovalResponse = {
+      approvalId: 'apr-scope',
+      decision: APPROVAL_DECISION_LABEL.TIMED_OUT,
+      decidedBy: 'system:timeout',
+      decidedAt: NOW,
+      channel: 'cli',
+      note: null,
+      signature: '<none>',
+    };
+    const result = await gate.evaluate(
+      baseAction(),
+      makeCtx(scopedChannel(['approver-001'], timedOut), makeTemplate('cli')),
+      []
+    );
+    expect(result.decision.outcome).toBe('deny');
+    expect(result.decision.denialCode).toBe(DENIAL_CODE.APPROVAL_TIMEOUT);
+  });
+
+  it('a named, validly signed answer that is neither approved nor denied does not pass', async () => {
+    const gate = new ApprovalGate(await loadControlPlaneKey());
+    const { response, publicKey } = await signedResponse(
+      'approver-001',
+      APPROVAL_DECISION_LABEL.TIMED_OUT
+    );
+    const ctx = makeCtx(scopedChannel(['approver-001'], response), makeTemplate('cli'));
+    (ctx as Record<string, unknown>).approverRegistry = {
+      getPublicKey: vi.fn().mockResolvedValue(publicKey),
+      register: vi.fn(),
+    };
+    const result = await gate.evaluate(baseAction(), ctx, []);
+    expect(result.decision.outcome).toBe('deny');
+  });
+
+  it('APP-04: a valid grant from a named approver passes', async () => {
+    const gate = new ApprovalGate(await loadControlPlaneKey());
+    const { response, publicKey } = await signedResponse('approver-002');
+    const ctx = makeCtx(
+      scopedChannel(['approver-001', 'approver-002'], response),
+      makeTemplate('cli')
+    );
+    (ctx as Record<string, unknown>).approverRegistry = {
+      getPublicKey: vi.fn().mockResolvedValue(publicKey),
+      register: vi.fn(),
+    };
+    const result = await gate.evaluate(baseAction(), ctx, []);
+    expect(result.decision.outcome).toBe('pass');
+    expect(result.approvalResponse?.decidedBy).toBe('approver-002');
   });
 });

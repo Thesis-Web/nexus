@@ -649,6 +649,13 @@ export interface ToolSchemaDescriptor {
 export interface ApprovalChannel {
   readonly channelId: NonEmpty;
   readonly channelVersion: NonEmpty;
+  /**
+   * The principals who may decide this channel's requests
+   * (AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §2.1, MANDATORY).
+   * Empty = the channel is disabled: Gate 05 fails closed with
+   * approval_channel_disabled before any request is opened (§3.1, Q5).
+   */
+  readonly approverIds: readonly NonEmpty[];
   dispatch(request: ApprovalRequest): Promise<void>;
   awaitDecision(approvalId: Uuid, timeoutMs: number): Promise<ApprovalResponse | null>;
 }

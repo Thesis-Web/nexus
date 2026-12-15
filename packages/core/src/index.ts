@@ -65,7 +65,15 @@ export {
 } from './approval/packager.js';
 export { decideApproval } from './approval/decision-service.js';
 export { SqlitePendingApprovalStore } from './approval/pending-approval-store.js';
-export { CliApprovalChannel } from './approval/channels/cli.channel.js';
+export { CliApprovalChannel, StoreApprovalChannel } from './approval/channels/cli.channel.js';
+export {
+  buildStoreApprovalChannels,
+  registerStoreChannelKinds,
+  STORE_CHANNEL_KINDS,
+} from './approval/channels/store-channels.js';
+export { loadChannelManifest } from './manifest/channels/channel-manifest-loader.js';
+export { ApprovalChannelFactoryRegistry } from './manifest/channels/channel-factory-registry.js';
+export type { StoreApprovalChannelOptions } from './approval/channels/store-channels.js';
 
 // §13.7 — Execution
 export { mintGrant } from './execution/grant-minter.js';

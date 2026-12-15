@@ -1,10 +1,11 @@
 manifestVersion: '1.0'
 issuer: nexus-dev
-issuedAt: '2026-05-10T23:32:07.833Z'
-signature: _TNpvT64fQMY2lKC4eHFgV1Z9vvNPX5uGAsI3BrjmYUVPp4drSERjgpqThIxNXqSmZfCCS2GEqv0ijWCjHxyDw
+issuedAt: '2026-12-15T04:51:30.934Z'
+signature: 6gF5g_QL-S4e4R4-LzqOwn6w1MCT3po2nlzT9NV6HpYESCSRf5S6jL3ZangswZmAMBxJfIJNtF_qwCkOOsrdDA
 body:
   channels:
     - channelId: cli
       channelType: cli
       configuration: {}
+      approverIds: []
       enabled: true

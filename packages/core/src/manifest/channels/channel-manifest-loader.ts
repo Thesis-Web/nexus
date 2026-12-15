@@ -29,6 +29,8 @@ export interface ChannelManifestRecord {
   readonly channelId: NonEmpty;
   readonly channelType: NonEmpty;
   readonly configuration: Record<string, unknown>;
+  /** AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §2.1: empty = disabled. */
+  readonly approverIds: readonly NonEmpty[];
 }
 
 export interface LoadChannelManifestOptions {
@@ -82,6 +84,7 @@ export async function loadChannelManifest(
       channelId: entry.channelId as NonEmpty,
       channelType: entry.channelType as NonEmpty,
       configuration: entry.configuration,
+      approverIds: entry.approverIds as NonEmpty[],
     });
   }
 

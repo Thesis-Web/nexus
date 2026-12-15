@@ -55,6 +55,8 @@ export interface ChannelManifestRecord {
   readonly channelId: NonEmpty;
   readonly channelType: NonEmpty;
   readonly configuration: Record<string, unknown>;
+  /** AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §2.1: empty = disabled. */
+  readonly approverIds: readonly NonEmpty[];
 }
 
 // ─── WorkspaceManifestRecord ───

@@ -6,6 +6,7 @@ import type {
   ApprovalChannel,
   ApprovalRequest,
   ApprovalResponse,
+  NonEmpty,
   Uuid,
 } from '../../types/index.js';
 import type { PendingApprovalStore } from '../pending-approval-store.js';
@@ -32,13 +33,23 @@ function printApprovalPrompt(req: ApprovalRequest): void {
 `);
 }
 
-export class CliApprovalChannel implements ApprovalChannel {
-  readonly channelId = 'cli';
-  readonly channelVersion = 'v0.1.0';
+/**
+ * An approval channel decided through the pending-approvals store (§20.5):
+ * dispatch stores the signed request under this channel; a decision written
+ * by decideApproval (§20.6, from the CLI or the management API) is read back
+ * by polling. It names the principals who may decide its requests
+ * (AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §2.1); Gate 05 enforces
+ * that list.
+ */
+export class StoreApprovalChannel implements ApprovalChannel {
+  readonly channelVersion = 'v0.1.0' as NonEmpty;
 
   constructor(
-    private readonly store: PendingApprovalStore,
-    private readonly pollMs: number = 2000
+    protected readonly store: PendingApprovalStore,
+    readonly channelId: NonEmpty,
+    readonly approverIds: readonly NonEmpty[],
+    private readonly pollMs: number = 2000,
+    private readonly announce: (req: ApprovalRequest) => void = () => {}
   ) {}
 
   async dispatch(request: ApprovalRequest): Promise<void> {
@@ -51,7 +62,7 @@ export class CliApprovalChannel implements ApprovalChannel {
       dispatchedAt: new Date().toISOString(),
       expiresAt: request.expiresAt,
     });
-    printApprovalPrompt(request);
+    this.announce(request);
   }
 
   async awaitDecision(approvalId: Uuid, timeoutMs: number): Promise<ApprovalResponse | null> {
@@ -66,5 +77,17 @@ export class CliApprovalChannel implements ApprovalChannel {
     }
     await this.store.markTimedOut(approvalId);
     return null;
+  }
+}
+
+/** Channel v1 (§22.2): the store-backed channel that prints the CLI prompt. */
+export class CliApprovalChannel extends StoreApprovalChannel {
+  constructor(
+    store: PendingApprovalStore,
+    approverIds: readonly NonEmpty[],
+    pollMs: number = 2000,
+    channelId: NonEmpty = 'cli' as NonEmpty
+  ) {
+    super(store, channelId, approverIds, pollMs, printApprovalPrompt);
   }
 }

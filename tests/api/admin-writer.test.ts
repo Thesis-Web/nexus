@@ -803,6 +803,7 @@ describe('admin-writer routes', () => {
           channel: '#approvals',
           botTokenRef: 'file:SLACK_BOT_TOKEN',
         },
+        approverIds: ['00000000-0000-4000-a000-000000000001'],
         enabled: true,
       }),
     });
@@ -815,9 +816,72 @@ describe('admin-writer routes', () => {
     expect(body.data.requiresRestart).toBe(true);
   });
 
+  // APP-01 (AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §3.2, §6): a
+  // channel saved with no approvers is refused at write time.
+  it('APP-01: POST /approval-channels — refuses a channel that names no approvers', async () => {
+    for (const approverIds of [[], undefined]) {
+      const res = await fetch(url('/workspace/admin/setup/approval-channels'), {
+        method: 'POST',
+        headers: adminHeaders(),
+        body: JSON.stringify({
+          channelId: 'ops-cli',
+          channelType: 'cli',
+          configuration: {},
+          ...(approverIds !== undefined ? { approverIds } : {}),
+          enabled: true,
+        }),
+      });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it('APP-01: PUT /approval-channels/:id — refuses emptying the approver list', async () => {
+    manifestWriter._store.set('config/channels/channels.v1.yaml:channels', [
+      {
+        channelId: 'webhook-1',
+        channelType: 'webhook',
+        configuration: {},
+        approverIds: ['p-1'],
+        enabled: true,
+      },
+    ]);
+    const res = await fetch(url('/workspace/admin/setup/approval-channels/webhook-1'), {
+      method: 'PUT',
+      headers: adminHeaders(),
+      body: JSON.stringify({ approverIds: [] }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('PUT /approval-channels/:id — names the approvers', async () => {
+    manifestWriter._store.set('config/channels/channels.v1.yaml:channels', [
+      {
+        channelId: 'webhook-1',
+        channelType: 'webhook',
+        configuration: {},
+        approverIds: ['p-1'],
+        enabled: true,
+      },
+    ]);
+    const res = await fetch(url('/workspace/admin/setup/approval-channels/webhook-1'), {
+      method: 'PUT',
+      headers: adminHeaders(),
+      body: JSON.stringify({ approverIds: ['p-1', 'p-2'] }),
+    });
+    expect(res.status).toBe(200);
+    const updated = manifestWriter._store.get('config/channels/channels.v1.yaml:channels')?.[0];
+    expect(updated?.['approverIds']).toEqual(['p-1', 'p-2']);
+  });
+
   it('PUT /approval-channels/:id — updates configuration', async () => {
     manifestWriter._store.set('config/channels/channels.v1.yaml:channels', [
-      { channelId: 'webhook-1', channelType: 'webhook', configuration: {}, enabled: true },
+      {
+        channelId: 'webhook-1',
+        channelType: 'webhook',
+        configuration: {},
+        approverIds: ['p-1'],
+        enabled: true,
+      },
     ]);
     const res = await fetch(url('/workspace/admin/setup/approval-channels/webhook-1'), {
       method: 'PUT',
@@ -831,7 +895,13 @@ describe('admin-writer routes', () => {
 
   it('DELETE /approval-channels/:id — refuses last enabled channel', async () => {
     manifestWriter._store.set('config/channels/channels.v1.yaml:channels', [
-      { channelId: 'cli', channelType: 'cli', configuration: {}, enabled: true },
+      {
+        channelId: 'cli',
+        channelType: 'cli',
+        configuration: {},
+        approverIds: ['p-1'],
+        enabled: true,
+      },
     ]);
     const res = await fetch(url('/workspace/admin/setup/approval-channels/cli'), {
       method: 'DELETE',
@@ -844,8 +914,20 @@ describe('admin-writer routes', () => {
 
   it('DELETE /approval-channels/:id — succeeds with multiple enabled channels', async () => {
     manifestWriter._store.set('config/channels/channels.v1.yaml:channels', [
-      { channelId: 'cli', channelType: 'cli', configuration: {}, enabled: true },
-      { channelId: 'webhook-1', channelType: 'webhook', configuration: {}, enabled: true },
+      {
+        channelId: 'cli',
+        channelType: 'cli',
+        configuration: {},
+        approverIds: ['p-1'],
+        enabled: true,
+      },
+      {
+        channelId: 'webhook-1',
+        channelType: 'webhook',
+        configuration: {},
+        approverIds: ['p-1'],
+        enabled: true,
+      },
     ]);
     const res = await fetch(url('/workspace/admin/setup/approval-channels/webhook-1'), {
       method: 'DELETE',

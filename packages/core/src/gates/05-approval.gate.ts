@@ -17,6 +17,7 @@ import {
   type ApprovalRequest,
   type IsoTimestamp,
   type RunLedgerWriter,
+  type NonEmpty,
 } from '../types/index.js';
 import { buildSignedApprovalRequest } from '../approval/packager.js';
 import { verify } from '../crypto/verifier.js';
@@ -109,6 +110,17 @@ export class ApprovalGate implements Gate {
       );
     }
 
+    // AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §3.1 (Q5): a channel
+    // that names no approvers is disabled. Fail closed before any request is
+    // opened; there is no open channel by omission.
+    if (channel.approverIds.length === 0) {
+      return deny(
+        DENIAL_CODE.APPROVAL_CHANNEL_DISABLED,
+        `channel ${channelId} names no approvers — disabled`,
+        startMs
+      );
+    }
+
     await channel.dispatch(signedRequest);
 
     const timeoutMs = approvalConfig.timeoutSeconds * 1000;
@@ -156,43 +168,81 @@ export class ApprovalGate implements Gate {
       );
     }
 
+    // A timed-out answer from the channel is a timeout, never a grant
+    // (§19.7). Before this, an unsigned 'system:timeout' answer skipped
+    // verification and fell through to pass.
+    if (
+      response.decidedBy === 'system:timeout' ||
+      response.decision === APPROVAL_DECISION_LABEL.TIMED_OUT
+    ) {
+      return deny(
+        DENIAL_CODE.APPROVAL_TIMEOUT,
+        'approval timed out',
+        startMs,
+        signedRequest,
+        response
+      );
+    }
+
     // DEF-S29-002 fix: single verify using canonicalize() — mirrors signing path
     // decision-service.ts signs: sign(canonicalize(responseBody), approverKey)
     // Gate 05 verifies: verify(canonicalize(responseBody), signature, approverPubKey)
-    // Timeout responses (decidedBy: 'system:timeout') skip verification per §19.7.
-    if (response.decidedBy !== 'system:timeout') {
-      const approverPubKey = await context.approverRegistry.getPublicKey(response.decidedBy);
-      if (approverPubKey) {
-        const { signature, ...responseBody } = response;
-        const valid = await verify(canonicalize(responseBody), signature, approverPubKey);
-        if (!valid) {
-          return deny(
-            DENIAL_CODE.APPROVAL_SIG_INVALID,
-            'approval response signature invalid',
-            startMs,
-            signedRequest,
-            response
-          );
-        }
-      } else {
-        // GATE05-001 FIX: fail-closed — unknown/unregistered approver always produces DENY.
-        // Blueprint §19.7: "An unsigned response, a response signed by an unregistered
-        // approver, or a response with an invalid signature always produces DENY
-        // with APPROVAL_SIG_INVALID."
+    // Every answer that reaches here is verified; timeouts were refused above.
+    const approverPubKey = await context.approverRegistry.getPublicKey(response.decidedBy);
+    if (approverPubKey) {
+      const { signature, ...responseBody } = response;
+      const valid = await verify(canonicalize(responseBody), signature, approverPubKey);
+      if (!valid) {
         return deny(
           DENIAL_CODE.APPROVAL_SIG_INVALID,
-          `approver '${response.decidedBy}' not registered — signature unverifiable`,
+          'approval response signature invalid',
           startMs,
           signedRequest,
           response
         );
       }
+    } else {
+      // GATE05-001 FIX: fail-closed — unknown/unregistered approver always produces DENY.
+      // Blueprint §19.7: "An unsigned response, a response signed by an unregistered
+      // approver, or a response with an invalid signature always produces DENY
+      // with APPROVAL_SIG_INVALID."
+      return deny(
+        DENIAL_CODE.APPROVAL_SIG_INVALID,
+        `approver '${response.decidedBy}' not registered — signature unverifiable`,
+        startMs,
+        signedRequest,
+        response
+      );
+    }
+
+    // AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §3.1 step 4: after the signature verifies, the approver must be one
+    // the channel names. A decision from anyone else is not counted, grant
+    // or deny.
+    if (!channel.approverIds.includes(response.decidedBy as NonEmpty)) {
+      return deny(
+        DENIAL_CODE.APPROVAL_RESPONSE_REJECTED,
+        `approver '${response.decidedBy}' is not named by channel ${channelId}`,
+        startMs,
+        signedRequest,
+        response
+      );
     }
 
     if (response.decision === APPROVAL_DECISION_LABEL.DENIED) {
       return deny(
         DENIAL_CODE.APPROVAL_DENIED_BY_HUMAN,
         'approval denied by human',
+        startMs,
+        signedRequest,
+        response
+      );
+    }
+
+    // Only a verified, in-scope APPROVED answer is a grant.
+    if (response.decision !== APPROVAL_DECISION_LABEL.APPROVED) {
+      return deny(
+        DENIAL_CODE.APPROVAL_RESPONSE_REJECTED,
+        `decision '${response.decision}' is not a grant`,
         startMs,
         signedRequest,
         response

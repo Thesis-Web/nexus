@@ -7,10 +7,18 @@
 //   - surfaces CLI approval instructions when the CLI channel is selected
 //   - surfaces the enabled column
 
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { ChannelSetupPanel } from './channel-setup-panel.js';
 import type { DashboardSurfaceStatus } from '@nexus/contracts';
+import type { AdminCatalog } from '../../../admin-catalog-api.js';
+
+const writer = vi.hoisted(() => ({
+  addApprovalChannel: vi.fn(),
+  updateApprovalChannel: vi.fn(),
+  removeApprovalChannel: vi.fn(),
+}));
+vi.mock('../../../admin-writer-api.js', () => writer);
 
 afterEach(cleanup);
 
@@ -26,6 +34,7 @@ const REAL_SURFACE: DashboardSurfaceStatus = {
         channelId: 'cli',
         channelType: 'cli',
         configuration: {},
+        approverIds: [],
         enabled: true,
       },
     ],
@@ -78,5 +87,76 @@ describe('ChannelSetupPanel', () => {
     };
     render(<ChannelSetupPanel data={surface} />);
     expect(screen.queryByTestId('cli-channel-instructions')).toBeNull();
+  });
+});
+
+// AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §4: the Channels panel has a
+// required approver multi-select and says when a channel is disabled because
+// it names no approvers (§2.1, Q5).
+const OWNER = '00000000-0000-4000-a000-000000000001';
+const OPS = '00000000-0000-4000-a000-000000000005';
+const CATALOG = {
+  principals: [
+    { principalId: OWNER, displayName: 'Dev Admin', email: 'a@x.test' },
+    { principalId: OPS, displayName: 'Ops Lead', email: 'o@x.test' },
+  ],
+} as unknown as AdminCatalog;
+
+function surfaceWith(approverIds: string[]): DashboardSurfaceStatus {
+  return {
+    ...REAL_SURFACE,
+    currentConfiguredValue: {
+      entries: [
+        { channelId: 'cli', channelType: 'cli', configuration: {}, approverIds, enabled: true },
+      ],
+    },
+  };
+}
+
+describe('ChannelSetupPanel — approvers (approval-ux AMEND §4)', () => {
+  it('says a channel with no approvers is disabled', () => {
+    render(<ChannelSetupPanel data={surfaceWith([])} catalog={CATALOG} />);
+    expect(screen.getByTestId('channel-approvers-empty').textContent).toMatch(
+      /disabled because no approvers are configured/i
+    );
+  });
+
+  it('names the approvers of the selected channel', () => {
+    render(<ChannelSetupPanel data={surfaceWith([OPS])} catalog={CATALOG} />);
+    expect(screen.getByTestId('channel-approvers').textContent).toContain('Ops Lead');
+    expect(screen.queryByTestId('channel-approvers-empty')).toBeNull();
+  });
+
+  it('adds a channel only with at least one approver, and sends them', async () => {
+    writer.addApprovalChannel.mockResolvedValue({ ok: true, data: { channelId: 'inbox' } });
+    render(
+      <ChannelSetupPanel data={surfaceWith([OWNER])} catalog={CATALOG} elevatedSessionId="es-1" />
+    );
+    fireEvent.click(screen.getByText('+ Add channel'));
+    fireEvent.change(screen.getByTestId('add-channel-id'), { target: { value: 'inbox' } });
+    const add = screen.getByTestId('add-channel-submit') as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    fireEvent.click(screen.getByTestId(`add-approver-${OPS}`));
+    expect(add.disabled).toBe(false);
+    fireEvent.click(add);
+    await waitFor(() => expect(writer.addApprovalChannel).toHaveBeenCalled());
+    expect(writer.addApprovalChannel.mock.calls[0]![1]).toMatchObject({
+      channelId: 'inbox',
+      approverIds: [OPS],
+    });
+  });
+
+  it('saves the approvers of the selected channel', async () => {
+    writer.updateApprovalChannel.mockResolvedValue({ ok: true, data: { channelId: 'cli' } });
+    render(<ChannelSetupPanel data={surfaceWith([])} catalog={CATALOG} elevatedSessionId="es-1" />);
+    const save = screen.getByTestId('save-approvers') as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.click(screen.getByTestId(`edit-approver-${OWNER}`));
+    fireEvent.click(save);
+    await waitFor(() => expect(writer.updateApprovalChannel).toHaveBeenCalled());
+    expect(writer.updateApprovalChannel.mock.calls[0]!.slice(1)).toEqual([
+      'cli',
+      { approverIds: [OWNER] },
+    ]);
   });
 });

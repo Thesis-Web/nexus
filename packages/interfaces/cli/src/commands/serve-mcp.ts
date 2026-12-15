@@ -46,7 +46,10 @@ import {
   Pipeline,
   SimpleConnectorRegistry,
   SimpleChannelRegistry,
-  CliApprovalChannel,
+  ApprovalChannelFactoryRegistry,
+  buildStoreApprovalChannels,
+  loadChannelManifest,
+  registerStoreChannelKinds,
   ReplayDetector,
   RateLimiter,
   loadPolicyFile,
@@ -118,15 +121,24 @@ export async function cmdServeMcp(opts: ServeMcpOptions): Promise<void> {
   const dataClassifier = new DataClassifier();
   const riskClassifier = new RiskClassifier(capabilityRegistry);
 
-  // 7. Approval channel — CLI is Channel v1 (MODULAR-004)
-  const cliChannel = new CliApprovalChannel(pendingStore);
-
   // 8. Connector registry — injected from composition root
   const connectorRegistry = opts.createConnectorRegistry();
 
   // 9. Channel registry
+  // Approval channels from the signed channel manifest, each naming its
+  // approvers (AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 Q5); the
+  // same records and builder the serve path uses.
+  const channelFactories = new ApprovalChannelFactoryRegistry();
+  registerStoreChannelKinds(channelFactories);
+  const channelRecords = await loadChannelManifest({
+    manifestPath: path.join(repoRoot, 'config/channels/channels.v1.yaml'),
+    controlPlanePublicKey: controlPlaneKey.publicKey,
+    factoryRegistry: channelFactories,
+  });
   const channelRegistry = new SimpleChannelRegistry();
-  channelRegistry.register(cliChannel);
+  for (const ch of buildStoreApprovalChannels(channelRecords, pendingStore)) {
+    channelRegistry.register(ch);
+  }
 
   // 10. Security
   const replayDetector = new ReplayDetector(db);

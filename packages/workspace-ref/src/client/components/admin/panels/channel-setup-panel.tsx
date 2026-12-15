@@ -26,17 +26,22 @@ import {
   removeApprovalChannel,
   updateApprovalChannel,
 } from '../../../admin-writer-api.js';
+import type { AdminCatalog } from '../../../admin-catalog-api.js';
 
 interface Props {
   data?: DashboardSurfaceStatus;
   elevatedSessionId?: string;
   onCatalogReload?: () => void;
+  /** Principals offered as approvers (approval-ux AMEND §4). */
+  catalog?: AdminCatalog | undefined;
 }
 
 interface ChannelEntry extends Record<string, unknown> {
   channelId: string;
   channelType: string;
   configuration: Record<string, unknown>;
+  /** AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §2.1: empty = disabled. */
+  approverIds?: readonly string[];
   enabled: boolean;
 }
 
@@ -56,7 +61,7 @@ const TYPE_LABEL: Record<DiscriminatorType, string> = {
   cli: 'cli (terminal approvals)',
   webhook: 'webhook (HTTP POST)',
   slack: 'slack (channel bot)',
-  dashboard: 'dashboard (in-browser; channel record only — UX in follow-on spec)',
+  dashboard: 'dashboard (in-browser; decided from the run view)',
   other: 'other (advanced — raw configuration)',
 };
 
@@ -83,7 +88,12 @@ function defaultConfigFor(type: DiscriminatorType): Record<string, unknown> {
   }
 }
 
-export function ChannelSetupPanel({ data, elevatedSessionId, onCatalogReload }: Props) {
+/** Toggle one id in a list, keeping the list's order. */
+function toggled(ids: readonly string[], id: string): string[] {
+  return ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id];
+}
+
+export function ChannelSetupPanel({ data, elevatedSessionId, onCatalogReload, catalog }: Props) {
   const surface = data ?? CHANNELS_PLACEHOLDER;
   const entries = (surface.currentConfiguredValue['entries'] as ChannelEntry[]) ?? [];
   const [selectedId, setSelectedId] = useState<string | undefined>(entries[0]?.channelId);
@@ -95,6 +105,10 @@ export function ChannelSetupPanel({ data, elevatedSessionId, onCatalogReload }: 
   const [addConfigJson, setAddConfigJson] = useState(
     JSON.stringify(defaultConfigFor('cli'), null, 2)
   );
+  const [addApproverIds, setAddApproverIds] = useState<string[]>([]);
+  const [editApproverIds, setEditApproverIds] = useState<string[] | null>(null);
+  const principals = catalog?.principals ?? [];
+  const nameOf = (id: string) => principals.find(p => p.principalId === id)?.displayName ?? id;
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const canWrite = !!elevatedSessionId;
@@ -123,6 +137,7 @@ export function ChannelSetupPanel({ data, elevatedSessionId, onCatalogReload }: 
       channelId: addChannelId,
       channelType: addType,
       configuration,
+      approverIds: addApproverIds,
       enabled: true,
     });
     setBusy(false);
@@ -133,6 +148,7 @@ export function ChannelSetupPanel({ data, elevatedSessionId, onCatalogReload }: 
       });
       setShowAddForm(false);
       setAddChannelId('');
+      setAddApproverIds([]);
       selectType('cli');
       onCatalogReload?.();
     } else {
@@ -152,6 +168,24 @@ export function ChannelSetupPanel({ data, elevatedSessionId, onCatalogReload }: 
       onCatalogReload?.();
     } else {
       setFeedback({ type: 'error', msg: res.error ?? 'Failed to remove approval channel' });
+    }
+  }
+
+  async function handleSaveApprovers(target: ChannelEntry, approverIds: string[]) {
+    if (!elevatedSessionId) return;
+    setBusy(true);
+    setFeedback(null);
+    const res = await updateApprovalChannel(elevatedSessionId, target.channelId, { approverIds });
+    setBusy(false);
+    if (res.ok) {
+      setFeedback({
+        type: 'success',
+        msg: `Approvers of ${target.channelId} saved. Restart required.`,
+      });
+      setEditApproverIds(null);
+      onCatalogReload?.();
+    } else {
+      setFeedback({ type: 'error', msg: res.error ?? 'Failed to save approvers' });
     }
   }
 
@@ -196,6 +230,51 @@ export function ChannelSetupPanel({ data, elevatedSessionId, onCatalogReload }: 
           title={selected ? `Channel — ${selected.channelId} (${selected.channelType})` : undefined}
           secretFields={surface.secretFields}
         />
+        {selected ? (
+          <div className="nx-admin-channel-approvers">
+            <h4>Approvers</h4>
+            {(selected.approverIds ?? []).length === 0 ? (
+              <p className="nx-admin-panel__warning" data-testid="channel-approvers-empty">
+                This channel is disabled because no approvers are configured. Approval-required
+                actions routed here are refused until an approver is named.
+              </p>
+            ) : (
+              <ul data-testid="channel-approvers">
+                {(selected.approverIds ?? []).map(id => (
+                  <li key={id}>{nameOf(id)}</li>
+                ))}
+              </ul>
+            )}
+            {canWrite ? (
+              <div className="nx-admin-channel-approvers__edit">
+                {principals.map(p => {
+                  const current = editApproverIds ?? [...(selected.approverIds ?? [])];
+                  return (
+                    <label key={p.principalId}>
+                      <input
+                        type="checkbox"
+                        data-testid={`edit-approver-${p.principalId}`}
+                        checked={current.includes(p.principalId)}
+                        onChange={() => setEditApproverIds(toggled(current, p.principalId))}
+                      />{' '}
+                      {p.displayName}
+                    </label>
+                  );
+                })}
+                <button
+                  type="button"
+                  data-testid="save-approvers"
+                  disabled={busy || editApproverIds === null || editApproverIds.length === 0}
+                  onClick={() =>
+                    editApproverIds && void handleSaveApprovers(selected, editApproverIds)
+                  }
+                >
+                  Save approvers
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {isCliChannel ? (
           <div className="nx-admin-channel-cli" data-testid="cli-channel-instructions">
             <h4>CLI approval workflow</h4>
@@ -253,6 +332,7 @@ nexus deny    <approvalId> --approver-id <id>`}
           <label>
             Channel ID:{' '}
             <input
+              data-testid="add-channel-id"
               value={addChannelId}
               onChange={e => setAddChannelId(e.target.value)}
               placeholder="e.g. ops-slack"
@@ -276,12 +356,31 @@ nexus deny    <approvalId> --approver-id <id>`}
               onChange={e => setAddConfigJson(e.target.value)}
             />
           </label>
+          <fieldset>
+            <legend>Approvers (at least one)</legend>
+            {principals.map(p => (
+              <label key={p.principalId}>
+                <input
+                  type="checkbox"
+                  data-testid={`add-approver-${p.principalId}`}
+                  checked={addApproverIds.includes(p.principalId)}
+                  onChange={() => setAddApproverIds(toggled(addApproverIds, p.principalId))}
+                />{' '}
+                {p.displayName}
+              </label>
+            ))}
+          </fieldset>
           <p className="nx-admin-panel__hint">
             Secret references use <code>file:KEY_NAME</code> or <code>env:KEY_NAME</code>. Keys are
             managed under Toolchain &amp; Keys / secrets.
           </p>
           <div>
-            <button type="button" disabled={busy || !addChannelId} onClick={handleAdd}>
+            <button
+              type="button"
+              data-testid="add-channel-submit"
+              disabled={busy || !addChannelId || addApproverIds.length === 0}
+              onClick={handleAdd}
+            >
               {busy ? 'Saving…' : 'Save channel'}
             </button>
             <button type="button" onClick={() => setShowAddForm(false)}>

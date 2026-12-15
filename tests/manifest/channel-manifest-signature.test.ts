@@ -77,6 +77,7 @@ describe('Channel Manifest Loader', () => {
             channelId: 'cli',
             channelType: 'cli',
             configuration: {},
+            approverIds: [],
             enabled: true,
           },
         ],
@@ -101,12 +102,14 @@ describe('Channel Manifest Loader', () => {
             channelId: 'cli',
             channelType: 'cli',
             configuration: {},
+            approverIds: [],
             enabled: true,
           },
           {
             channelId: 'webhook',
             channelType: 'webhook',
             configuration: {},
+            approverIds: [],
             enabled: false,
           },
         ],
@@ -130,6 +133,7 @@ describe('Channel Manifest Loader', () => {
             channelId: 'cli',
             channelType: 'cli',
             configuration: {},
+            approverIds: [],
             enabled: true,
           },
         ],
@@ -160,12 +164,14 @@ describe('Channel Manifest Loader', () => {
             channelId: 'cli',
             channelType: 'cli',
             configuration: {},
+            approverIds: [],
             enabled: true,
           },
           {
             channelId: 'cli',
             channelType: 'cli',
             configuration: {},
+            approverIds: [],
             enabled: true,
           },
         ],
@@ -189,6 +195,7 @@ describe('Channel Manifest Loader', () => {
             channelId: 'mystery',
             channelType: 'nonexistent',
             configuration: {},
+            approverIds: [],
             enabled: true,
           },
         ],
@@ -212,6 +219,7 @@ describe('Channel Manifest Loader', () => {
             channelId: 'cli',
             channelType: 'cli',
             configuration: {},
+            approverIds: [],
             enabled: false,
           },
         ],
@@ -235,5 +243,68 @@ describe('Channel Manifest Loader', () => {
     });
     expect(records).toHaveLength(1);
     expect(records[0].channelId).toBe('cli');
+  });
+
+  // AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §2.1 (Q5): approverIds is
+  // mandatory on every channel. Empty is allowed and means disabled.
+  it('rejects a channel entry with no approverIds field', async () => {
+    const path = await writeSignedManifest(
+      { channels: [{ channelId: 'cli', channelType: 'cli', configuration: {}, enabled: true }] },
+      'no-approvers-field.yaml'
+    );
+    await expect(
+      loadChannelManifest({
+        manifestPath: path,
+        controlPlanePublicKey: publicKey,
+        factoryRegistry: registryWith('cli'),
+      })
+    ).rejects.toThrow();
+  });
+
+  it('carries the named approvers onto the record', async () => {
+    const path = await writeSignedManifest(
+      {
+        channels: [
+          {
+            channelId: 'cli',
+            channelType: 'cli',
+            configuration: {},
+            approverIds: ['00000000-0000-4000-a000-000000000001'],
+            enabled: true,
+          },
+        ],
+      },
+      'named-approvers.yaml'
+    );
+    const records = await loadChannelManifest({
+      manifestPath: path,
+      controlPlanePublicKey: publicKey,
+      factoryRegistry: registryWith('cli'),
+    });
+    expect(records[0].approverIds).toEqual(['00000000-0000-4000-a000-000000000001']);
+  });
+
+  it('rejects an empty-string approver id', async () => {
+    const path = await writeSignedManifest(
+      {
+        channels: [
+          {
+            channelId: 'cli',
+            channelType: 'cli',
+            configuration: {},
+            approverIds: [''],
+            enabled: true,
+          },
+        ],
+      },
+      'blank-approver.yaml'
+    );
+    await expect(
+      loadChannelManifest({
+        manifestPath: path,
+        controlPlanePublicKey: publicKey,
+        factoryRegistry: registryWith('cli'),
+      })
+    ).rejects.toThrow();
   });
 });
