@@ -170,40 +170,71 @@ async function probeMailpitConnectorViaDashboard(harness: E2EHarness): Promise<v
   }
 }
 
-async function addMailpitSystemToPrincipal(
-  harness: E2EHarness,
-  principalId: string
-): Promise<void> {
-  // GET current principal, merge mailpit-local into allowedSystems, PUT back.
-  // Adding the system here is the spec §5.4 RBAC change — going through the
-  // dashboard writer (PUT /workspace/admin/principals/:principalId) rather
-  // than editing scripts/seeds/user-ladder-seeds.ts directly. The matching
-  // GET on the same path is the elevated-admin read; the legacy
-  // /principals/:id route lives behind the admin-bearer-token middleware
-  // which the dashboard never holds.
+/**
+ * Spec §5.4 step 2, as the dashboard's People panel saves a person: the
+ * person's principal (the delegation envelope) and the person's sign-in
+ * actor (the identity claims the run ceiling is read from) get the same
+ * system in one action (AMEND-nexus-admin-people-access-v0-1-0 Law C,
+ * people-access-panel.tsx savePerson). Writing only the principal left the
+ * person's claims without mailpit-local, so the orchestrator rightly
+ * refused to plan onto it. Through the dashboard writer, never a seed edit.
+ */
+async function addMailpitSystemToPerson(harness: E2EHarness, principalId: string): Promise<void> {
   const headers = await adminHeaders(harness);
+
   const getRes = await fetch(`${harness.baseUrl}/workspace/admin/principals/${principalId}`, {
     headers,
   });
   if (!getRes.ok) {
-    const body = await getRes.text();
-    throw new Error(`principal lookup failed: HTTP ${getRes.status} ${body}`);
+    throw new Error(`principal lookup failed: HTTP ${getRes.status} ${await getRes.text()}`);
   }
   const getBody = (await getRes.json()) as { data?: { allowedSystems?: ReadonlyArray<string> } };
-  const current = getBody.data?.allowedSystems ?? [];
-  if (current.includes(MAILPIT_CONNECTOR_ID)) return;
+  const principalSystems = getBody.data?.allowedSystems ?? [];
+  if (!principalSystems.includes(MAILPIT_CONNECTOR_ID)) {
+    const putRes = await fetch(`${harness.baseUrl}/workspace/admin/principals/${principalId}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ allowedSystems: [...principalSystems, MAILPIT_CONNECTOR_ID] }),
+    });
+    if (!putRes.ok) {
+      throw new Error(`principal update failed: HTTP ${putRes.status} ${await putRes.text()}`);
+    }
+  }
 
-  const update = {
-    allowedSystems: [...current, MAILPIT_CONNECTOR_ID],
+  // The person's own sign-in actor, found as the People panel finds it.
+  const catalogRes = await fetch(`${harness.baseUrl}/workspace/admin/setup/catalog`, { headers });
+  if (!catalogRes.ok) {
+    throw new Error(
+      `admin catalog read failed: HTTP ${catalogRes.status} ${await catalogRes.text()}`
+    );
+  }
+  const catalog = (await catalogRes.json()) as {
+    data?: {
+      allActors?: ReadonlyArray<{
+        actorId: string;
+        actorClass: string;
+        principalId: string;
+        allowedSystems: ReadonlyArray<string>;
+      }>;
+    };
   };
-  const putRes = await fetch(`${harness.baseUrl}/workspace/admin/principals/${principalId}`, {
+  const people = (catalog.data?.allActors ?? []).filter(
+    a =>
+      a.principalId === principalId &&
+      (a.actorClass === 'HUMAN' || a.actorClass === 'HUMAN_WITH_COPILOT')
+  );
+  if (people.length !== 1) {
+    throw new Error(`principal ${principalId} has ${people.length} person actors, expected 1`);
+  }
+  const actor = people[0]!;
+  if (actor.allowedSystems.includes(MAILPIT_CONNECTOR_ID)) return;
+  const actorRes = await fetch(`${harness.baseUrl}/workspace/admin/setup/actors/${actor.actorId}`, {
     method: 'PUT',
     headers,
-    body: JSON.stringify(update),
+    body: JSON.stringify({ allowedSystems: [...actor.allowedSystems, MAILPIT_CONNECTOR_ID] }),
   });
-  if (!putRes.ok) {
-    const body = await putRes.text();
-    throw new Error(`principal update failed: HTTP ${putRes.status} ${body}`);
+  if (!actorRes.ok) {
+    throw new Error(`person actor update failed: HTTP ${actorRes.status} ${await actorRes.text()}`);
   }
 }
 
@@ -217,9 +248,13 @@ async function registerMailAgentViaDashboard(harness: E2EHarness): Promise<void>
     displayName: 'mailpit-corridor-mail-agent',
     principalId: DEV_ADMIN_PRINCIPAL,
     environment: 'reference',
-    // send:message:external is a high-risk capability (§12.4).
+    // Sending external mail is a high-risk action (Gate 02: send to an
+    // external-facing target). Engineering spec §11.1: OCT-OPEN caps action
+    // risk at medium ("public-facing agents"); OCT-CONFIDENTIAL allows high,
+    // internal/general data ("analytics, workflow agents"). A mail agent on
+    // an internal-data connector is the latter.
     riskCeiling: 'high',
-    octLevel: 'OCT-OPEN',
+    octLevel: 'OCT-CONFIDENTIAL',
     allowedSystems: [MAILPIT_CONNECTOR_ID],
     allowedCapabilities: [...MAIL_CAPABILITIES],
     owner: 'tests/e2e/13-mailpit-corridor',
@@ -255,7 +290,7 @@ describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny 
         await installMailpitConnectorViaDashboard(harness);
         // Spec §5.4: RBAC and the mail agent, through the dashboard writer.
         for (const principalId of [MANAGER_PRINCIPAL, SR_MANAGER_PRINCIPAL, DIRECTOR_PRINCIPAL]) {
-          await addMailpitSystemToPrincipal(harness, principalId);
+          await addMailpitSystemToPerson(harness, principalId);
         }
         await registerMailAgentViaDashboard(harness);
       } catch (err) {
