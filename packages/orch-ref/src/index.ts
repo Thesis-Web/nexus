@@ -51,6 +51,8 @@ export type {
 } from './dag-executor.js';
 
 export { validateExecutionPlan } from './validate-plan.js';
+export { nxsDispatchTarget } from './nxs-dispatch-target.js';
+export type { NxsDispatchTarget } from './nxs-dispatch-target.js';
 
 export type { PlanValidationResult } from './validate-plan.js';
 

@@ -439,3 +439,22 @@ export function buildConnectorProbeHandlers(deps: {
 
   return handlers;
 }
+
+/**
+ * Registers the stub and every built target connector, group by group, in
+ * one registry. The CLI path and the serve path's per-action NXS context
+ * both build their registry here, so a connector type wired into one is
+ * wired into the other (the serve path had left Mailpit out).
+ */
+export function registerTargetConnectors<
+  TConnector,
+  TRegistry extends { register(c: TConnector): void },
+>(
+  registry: TRegistry,
+  stub: TConnector,
+  ...groups: ReadonlyArray<readonly TConnector[]>
+): TRegistry {
+  registry.register(stub);
+  for (const group of groups) for (const connector of group) registry.register(connector);
+  return registry;
+}

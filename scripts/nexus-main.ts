@@ -43,11 +43,13 @@ import {
   validateConnectorManifestEntry,
 } from '@nexus/core';
 import { StubConnector } from '@nexus/connector-stub';
+import type { Connector as NxsConnector } from '@nexus/contracts';
 import { buildPostgresConnector, type PostgresConnector } from '@nexus/connector-postgres';
 import { buildMailpitConnector, type MailpitConnector } from '@nexus/connector-mailpit';
 import {
   buildConnectorProbeHandlers,
   buildMailpitConnectors,
+  registerTargetConnectors,
   buildPostgresConnectors,
   connectorCapabilitiesById,
   describeConnectorTypes,
@@ -101,6 +103,7 @@ import {
   RefRunCoordinator,
   RefDagExecutor,
   buildPlannerRequestForWorkspace,
+  nxsDispatchTarget,
 } from '@nexus/orch-ref';
 import type { NodeDispatchResult, DelegationScope } from '@nexus/orch-ref';
 // AMEND-nexus-planner-db-lexicon-v0-2-1.md §6.2 Commit 5 — registry-based
@@ -305,16 +308,17 @@ const program = createCli({
     return loadNvgPolicyYaml(filepath, key.publicKey, { verify, canonicalize });
   },
   createConnectorRegistry: () => {
-    const reg = new SimpleConnectorRegistry();
-    reg.register(new StubConnector());
-    // Postgres connectors come from the manifest + vault. They are
-    // populated by ensurePostgresConnectors() inside getBootstrap(). For
-    // pre-bootstrap commands (e.g. --help, classify) the cache is empty
+    // Postgres and Mailpit connectors come from the manifest + vault. They
+    // are populated by ensureTargetConnectors() inside getBootstrap(). For
+    // pre-bootstrap commands (e.g. --help, classify) the caches are empty
     // and only the stub is registered, which is correct — those paths
     // never dispatch through Gate 06.
-    for (const c of getPostgresConnectors()) reg.register(c);
-    for (const c of getMailpitConnectors()) reg.register(c);
-    return reg;
+    return registerTargetConnectors<NxsConnector, SimpleConnectorRegistry>(
+      new SimpleConnectorRegistry(),
+      new StubConnector(),
+      getPostgresConnectors(),
+      getMailpitConnectors()
+    );
   },
   bootstrapNvgService: async () => {
     const br = await getBootstrap();
@@ -679,7 +683,10 @@ const program = createCli({
         // resourceType, resourceScope, and externalFacing exactly.
         const capabilitySegments = tmpl.capability.split(':');
         const verbFromCap = capabilitySegments[0] ?? tmpl.capability;
-        const rawTarget = JSON.stringify(tmpl.target);
+        // The target states what the planner declared, external-facing
+        // included, so Gate 02 classifies the node's own capability
+        // (orch-ref nxs-dispatch-target.ts).
+        const rawTarget = JSON.stringify(nxsDispatchTarget(tmpl));
 
         const action: AgentAction = {
           actionId: crypto.randomUUID() as Uuid,
@@ -2337,12 +2344,15 @@ const program = createCli({
 
       // Per-call connector + channel registries. Connector registry holds
       // every concrete connector instance the manifest declared enabled
-      // (plus the stub, which is always available for fixtures and tests).
-      // Postgres connectors come from the lazy ensurePostgresConnectors()
-      // singleton populated at bootstrap.
-      const connectorRegistry = new SimpleConnectorRegistry();
-      connectorRegistry.register(new StubConnector());
-      for (const c of getPostgresConnectors()) connectorRegistry.register(c);
+      // (plus the stub, which is always available for fixtures and tests),
+      // built by ensureTargetConnectors() at bootstrap. Same function as
+      // the CLI path; this one had left the Mailpit connectors out.
+      const connectorRegistry = registerTargetConnectors<NxsConnector, SimpleConnectorRegistry>(
+        new SimpleConnectorRegistry(),
+        new StubConnector(),
+        getPostgresConnectors(),
+        getMailpitConnectors()
+      );
       const channelRegistry = new SimpleChannelRegistry();
 
       return {

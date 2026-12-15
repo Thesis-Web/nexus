@@ -23,6 +23,7 @@ import {
   type ConnectorRecord,
   type MailpitDiagnosticTarget,
   type PostgresDiagnosticTarget,
+  registerTargetConnectors,
 } from './connector-composition.js';
 
 const PASSWORD = 'pg-password-value-that-must-never-appear';
@@ -468,5 +469,34 @@ describe('connectorCapabilitiesById — Law 5', () => {
       ['stub', ['read:record:single']],
       ['postgres-a', ['search:data']],
     ]);
+  });
+});
+
+describe('registerTargetConnectors — every built connector reaches the NXS registry', () => {
+  // The serve path's per-action NXS context registered the stub and the
+  // Postgres connectors but not the Mailpit ones, so a governed mail send
+  // could never find its connector at Gate 06, while the CLI path had them
+  // all. Both paths now register through this one function.
+  it('registers the stub and every connector of every group, once each, in order', () => {
+    const registered: string[] = [];
+    const registry = { register: (c: { id: string }) => void registered.push(c.id) };
+    const out = registerTargetConnectors(
+      registry,
+      { id: 'stub' },
+      [{ id: 'pg-sales' }, { id: 'pg-warehouse' }],
+      [{ id: 'mailpit-local' }]
+    );
+    expect(out).toBe(registry);
+    expect(registered).toEqual(['stub', 'pg-sales', 'pg-warehouse', 'mailpit-local']);
+  });
+
+  it('an empty group registers nothing for it', () => {
+    const registered: string[] = [];
+    registerTargetConnectors(
+      { register: (c: { id: string }) => void registered.push(c.id) },
+      { id: 'stub' },
+      []
+    );
+    expect(registered).toEqual(['stub']);
   });
 });
