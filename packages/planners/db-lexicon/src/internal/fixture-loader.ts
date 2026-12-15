@@ -42,6 +42,10 @@ import type {
   PlannerTaskIntent,
   PlannerWorkflowEdge,
   PlannerWorkflowNode,
+  OperationField,
+  OperationForm,
+  OperationValueClass,
+  OperationValueField,
   PlannerWorkflowTemplate,
   ResourceScope,
   WorkflowEdgeType,
@@ -353,6 +357,10 @@ export async function loadLexiconFixtures(opts: LoadLexiconOptions): Promise<Lex
     }
   }
 
+  // INV-08: operation forms sit on NXS nodes and read only slots an edge
+  // carries into the node (AMEND-nexus-lexicon-operation-forms-v0-1-0, DRAFT).
+  checkOperationForms(workflowNodes, workflowEdges);
+
   // ── Build derived indexes ──
   const termByRaw = new Map<string, PlannerLexicalTerm[]>();
   for (const term of lexicalTerms) {
@@ -579,7 +587,7 @@ function validateWorkflowNode(rec: unknown, idx: number): PlannerWorkflowNode {
     throw new Error(`Lexicon fixture load failed: ${file} record ${idx} is not an object`);
   }
   const r = rec as Record<string, unknown>;
-  return {
+  const node: PlannerWorkflowNode = {
     templateId: assertNonEmpty(r['templateId'], 'templateId', file, idx),
     nodeKey: assertNonEmpty(r['nodeKey'], 'nodeKey', file, idx),
     capability: assertNonEmpty(r['capability'], 'capability', file, idx),
@@ -591,6 +599,167 @@ function validateWorkflowNode(rec: unknown, idx: number): PlannerWorkflowNode {
       idx
     ),
   };
+  if (r['operationForm'] !== undefined) {
+    node.operationForm = validateOperationForm(r['operationForm'], `${file} record ${idx}`);
+  }
+  return node;
+}
+
+// ─── Operation forms (AMEND-nexus-lexicon-operation-forms-v0-1-0, DRAFT) ───
+
+const FORM_PATH = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+const ROLE_WORD = /^[a-z]+$/;
+const VALUE_CLASSES: ReadonlySet<OperationValueClass> = new Set(['email_address', 'text']);
+const FIELD_KEYS: Readonly<Record<OperationField['source'], ReadonlySet<string>>> = {
+  literal: new Set(['path', 'source', 'literal']),
+  value: new Set(['path', 'source', 'valueClass', 'after', 'required', 'many', 'whenAbsent']),
+  slot: new Set(['path', 'source', 'fromNodeKey', 'slotId']),
+};
+
+/**
+ * The shape of one node's operation form (Laws 1, 4). Every field names
+ * one payload path and exactly one source; nothing unknown passes.
+ */
+export function validateOperationForm(raw: unknown, where: string): OperationForm {
+  const fail = (msg: string): never => {
+    throw new Error(`Lexicon fixture load failed: ${where} operationForm: ${msg}`);
+  };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) fail('not an object');
+  const form = raw as Record<string, unknown>;
+  for (const key of Object.keys(form)) if (key !== 'fields') fail(`unknown key '${key}'`);
+  const rawFields = form['fields'];
+  if (!Array.isArray(rawFields) || rawFields.length === 0) fail('needs at least one field');
+
+  const fields: OperationField[] = [];
+  const paths = new Set<string>();
+  for (const [i, rawField] of (rawFields as unknown[]).entries()) {
+    if (typeof rawField !== 'object' || rawField === null) fail(`field ${i} is not an object`);
+    const f = rawField as Record<string, unknown>;
+    const path = f['path'];
+    if (typeof path !== 'string' || !FORM_PATH.test(path)) {
+      fail(`field ${i} path must be dotted field names, got ${JSON.stringify(path)}`);
+    }
+    const p = path as NonEmpty;
+    if (paths.has(p)) fail(`path '${p}' is written twice`);
+    for (const other of paths) {
+      if (other.startsWith(`${p}.`) || p.startsWith(`${other}.`)) {
+        fail(`path '${p}' and path '${other}' overlap`);
+      }
+    }
+    paths.add(p);
+
+    const source = f['source'];
+    if (source !== 'literal' && source !== 'value' && source !== 'slot') {
+      fail(`field '${p}' source must be literal, value or slot, got ${JSON.stringify(source)}`);
+    }
+    const src = source as OperationField['source'];
+    for (const key of Object.keys(f)) {
+      if (!FIELD_KEYS[src].has(key)) fail(`field '${p}' has an unknown key '${key}'`);
+    }
+
+    switch (src) {
+      case 'literal':
+        if (!('literal' in f) || f['literal'] === undefined) fail(`field '${p}' has no literal`);
+        fields.push({ path: p, source: 'literal', literal: f['literal'] });
+        break;
+      case 'value': {
+        const valueClass = f['valueClass'];
+        if (!VALUE_CLASSES.has(valueClass as OperationValueClass)) {
+          fail(`field '${p}' valueClass must be one of ${[...VALUE_CLASSES].join(', ')}`);
+        }
+        const after = f['after'];
+        if (
+          !Array.isArray(after) ||
+          after.length === 0 ||
+          !after.every(w => typeof w === 'string' && ROLE_WORD.test(w))
+        ) {
+          fail(`field '${p}' after must list role words, each one lower-case word`);
+        }
+        const required = f['required'];
+        if (typeof required !== 'boolean') fail(`field '${p}' required must be true or false`);
+        const field: OperationValueField = {
+          path: p,
+          source: 'value',
+          valueClass: valueClass as OperationValueClass,
+          after: after as NonEmpty[],
+          required: required as boolean,
+        };
+        if (f['many'] !== undefined) {
+          if (typeof f['many'] !== 'boolean' || valueClass !== 'email_address') {
+            fail(`field '${p}' many is for email_address values only, true or false`);
+          }
+          field.many = f['many'] as boolean;
+        }
+        if (required === true && f['whenAbsent'] !== undefined) {
+          fail(`field '${p}' is required: a whenAbsent literal would guess it (Law 3)`);
+        }
+        if (required === false) {
+          if (typeof f['whenAbsent'] !== 'string') {
+            fail(`field '${p}' is optional and must name its whenAbsent literal`);
+          }
+          field.whenAbsent = f['whenAbsent'] as string;
+        }
+        fields.push(field);
+        break;
+      }
+      case 'slot': {
+        const fromNodeKey = f['fromNodeKey'];
+        const slotId = f['slotId'];
+        if (typeof fromNodeKey !== 'string' || fromNodeKey.length === 0) {
+          fail(`field '${p}' needs fromNodeKey`);
+        }
+        if (typeof slotId !== 'string' || slotId.length === 0) fail(`field '${p}' needs slotId`);
+        fields.push({
+          path: p,
+          source: 'slot',
+          fromNodeKey: fromNodeKey as NonEmpty,
+          slotId: slotId as NonEmpty,
+        });
+        break;
+      }
+    }
+  }
+  return { fields };
+}
+
+/**
+ * Forms against their templates (cross-fixture): a form sits on an NXS
+ * node only, and every slot field is carried into the node by an edge of
+ * the same template from that node and slot (the slot an edge carries is
+ * its outputSlotRef, or the source node's first output slot).
+ */
+export function checkOperationForms(
+  nodes: readonly PlannerWorkflowNode[],
+  edges: readonly PlannerWorkflowEdge[]
+): void {
+  for (const node of nodes) {
+    const form = node.operationForm;
+    if (form === undefined) continue;
+    const where = `planner-workflow-node (template '${node.templateId}', node '${node.nodeKey}')`;
+    if (node.kind !== 'nxs') {
+      throw new Error(
+        `Lexicon fixture load failed: ${where} is a '${node.kind}' node; operation forms are for nxs nodes only`
+      );
+    }
+    for (const field of form.fields) {
+      if (field.source !== 'slot') continue;
+      const source = nodes.find(
+        n => n.templateId === node.templateId && n.nodeKey === field.fromNodeKey
+      );
+      const carried = edges.some(
+        e =>
+          e.templateId === node.templateId &&
+          e.sourceNodeKey === field.fromNodeKey &&
+          e.targetNodeKey === node.nodeKey &&
+          (e.outputSlotRef ?? source?.expectedOutputSlots[0]) === field.slotId
+      );
+      if (!carried) {
+        throw new Error(
+          `Lexicon fixture load failed: ${where} field '${field.path}' reads slot '${field.slotId}' of '${field.fromNodeKey}', but no edge of the template carries it into the node`
+        );
+      }
+    }
+  }
 }
 
 function validateWorkflowEdge(rec: unknown, idx: number): PlannerWorkflowEdge {

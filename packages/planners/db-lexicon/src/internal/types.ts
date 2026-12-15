@@ -66,6 +66,54 @@ export interface PlannerWorkflowNode {
   capability: NonEmpty;
   kind: WorkflowNodeKind;
   expectedOutputSlots: NonEmpty[];
+  /**
+   * What the NXS node's connector receives, field by field
+   * (AMEND-nexus-lexicon-operation-forms-v0-1-0, DRAFT pending owner
+   * ratification, Law 1). NXS nodes only. Absent: the node keeps the
+   * generic payload until its form is written (Law 6).
+   */
+  operationForm?: OperationForm;
+}
+
+// ─── Operation forms (AMEND-nexus-lexicon-operation-forms-v0-1-0, DRAFT) ───
+
+/** Law 4: the closed set of value classes the words may carry. */
+export type OperationValueClass = 'email_address' | 'text';
+
+/** A value written in the lexicon itself (signed with the fixture). */
+export interface OperationLiteralField {
+  path: NonEmpty;
+  source: 'literal';
+  literal: unknown;
+}
+
+/** A value the user's words carry, right after one of the role words. */
+export interface OperationValueField {
+  path: NonEmpty;
+  source: 'value';
+  valueClass: OperationValueClass;
+  /** Role words, lower case, one word each (e.g. "to", "from"). */
+  after: NonEmpty[];
+  /** Law 3: a required value the words do not carry stops the plan. */
+  required: boolean;
+  /** email_address only: more than one address is given as a list. */
+  many?: boolean;
+  /** Optional fields only: the literal used when the words carry none. */
+  whenAbsent?: string;
+}
+
+/** An upstream node's output slot, by an edge the template declares. */
+export interface OperationSlotField {
+  path: NonEmpty;
+  source: 'slot';
+  fromNodeKey: NonEmpty;
+  slotId: NonEmpty;
+}
+
+export type OperationField = OperationLiteralField | OperationValueField | OperationSlotField;
+
+export interface OperationForm {
+  fields: OperationField[];
 }
 
 export interface PlannerWorkflowEdge {

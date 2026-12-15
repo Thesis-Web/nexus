@@ -64,6 +64,7 @@ import type {
   PlannerWorkflowTemplate,
 } from './types.js';
 import { isVisible } from '@nexus/orch-ref';
+import { buildPayloadFromForm } from './operation-form.js';
 
 // ─── Result discriminated union ───
 
@@ -136,23 +137,58 @@ export function describeUnassigned(node: UnassignedNode): string {
   return node.system === null ? node.capability : `${node.capability} on ${node.system}`;
 }
 
+/** "operation_form_missing_value: from, to; operation_form_ambiguous_value: …" */
+export function describeGaps(gaps: readonly FormGap[]): string {
+  const missing = [...new Set(gaps.flatMap(g => g.missing))];
+  const ambiguous = [...new Set(gaps.flatMap(g => g.ambiguous))];
+  const parts: string[] = [];
+  if (missing.length > 0) parts.push(`operation_form_missing_value: ${missing.join(', ')}`);
+  if (ambiguous.length > 0) parts.push(`operation_form_ambiguous_value: ${ambiguous.join(', ')}`);
+  return parts.join('; ');
+}
+
 export interface LexicalDecompositionBlocked {
   kind: 'blocked';
   reasonDetail: string;
+}
+
+/**
+ * The words name the action but not every value its node needs, or give
+ * one value twice (AMEND-nexus-lexicon-operation-forms-v0-1-0, DRAFT,
+ * Law 3). Never guessed: the user is asked.
+ */
+export interface LexicalDecompositionMissingValue {
+  kind: 'missing_value';
+  candidateIntents: NonEmpty[];
+  selectedIntent: NonEmpty;
+  candidateTemplates: NonEmpty[];
+  selectedTemplate: NonEmpty;
+  requiredCapabilities: NonEmpty[];
+  gaps: FormGap[];
+  reasonDetail: string;
+}
+
+/** One node's payload fields the words left open. */
+export interface FormGap {
+  nodeKey: string;
+  missing: NonEmpty[];
+  ambiguous: NonEmpty[];
 }
 
 /** The outcomes in which the words name no single known action. */
 export type LexicalDecompositionUnmappable =
   | LexicalDecompositionAmbiguous
   | LexicalDecompositionNoIntent
-  | LexicalDecompositionBlocked;
+  | LexicalDecompositionBlocked
+  | LexicalDecompositionMissingValue;
 
 export type LexicalDecompositionResult =
   | LexicalDecompositionPlan
   | LexicalDecompositionAmbiguous
   | LexicalDecompositionNoIntent
   | LexicalDecompositionNoAgent
-  | LexicalDecompositionBlocked;
+  | LexicalDecompositionBlocked
+  | LexicalDecompositionMissingValue;
 
 // ─── Layer C — Capability transformer ───
 
@@ -367,8 +403,9 @@ function synthesizeNxsActionTemplate(
   node: PlannerWorkflowNode,
   resolution: LexicalResolutionResult,
   targetCatalogEntries: PlannerTargetCatalog[],
-  inputSlotReads: SlotReadRef[]
-): NxsActionTemplate {
+  inputSlotReads: SlotReadRef[],
+  prompt: string
+): { ok: true; template: NxsActionTemplate } | { ok: false; gap: FormGap } {
   const target = targetCatalogEntries[0] ?? {
     // Fallback when no target catalog entry resolved — the resourceType
     // becomes the literal target term. V2: fail-closed instead.
@@ -377,6 +414,32 @@ function synthesizeNxsActionTemplate(
     resourceScope: 'single' as NonEmpty,
     businessTerm: '',
   };
+
+  // The node's operation form, when the lexicon has one, is what the
+  // connector receives (AMEND-nexus-lexicon-operation-forms-v0-1-0, DRAFT,
+  // Law 1). Without one the node keeps the generic payload below (Law 6).
+  if (node.operationForm !== undefined) {
+    const built = buildPayloadFromForm(node.operationForm, prompt, inputSlotReads);
+    if (!built.ok) {
+      return {
+        ok: false,
+        gap: { nodeKey: node.nodeKey, missing: built.missing, ambiguous: built.ambiguous },
+      };
+    }
+    return {
+      ok: true,
+      template: {
+        capability: node.capability,
+        target: {
+          system: target.system,
+          resourceType: target.resourceType,
+          resourceScope: target.resourceScope as NonEmpty,
+        },
+        rawPayload: built.rawPayload,
+        slotBindings: built.slotBindings,
+      },
+    };
+  }
 
   // For each inputSlotRead, place a placeholder in rawPayload.values
   // that the slotBinding will overwrite at dispatch time.
@@ -401,14 +464,17 @@ function synthesizeNxsActionTemplate(
   };
 
   return {
-    capability: node.capability,
-    target: {
-      system: target.system,
-      resourceType: target.resourceType,
-      resourceScope: target.resourceScope as NonEmpty,
+    ok: true,
+    template: {
+      capability: node.capability,
+      target: {
+        system: target.system,
+        resourceType: target.resourceType,
+        resourceScope: target.resourceScope as NonEmpty,
+      },
+      rawPayload,
+      slotBindings,
     },
-    rawPayload,
-    slotBindings,
   };
 }
 
@@ -426,9 +492,15 @@ function buildSubTasksFromTemplate(
   resolution: LexicalResolutionResult,
   targetCatalogEntries: PlannerTargetCatalog[],
   prompt: NonEmpty
-): { subTasks: SubTaskDecl[]; subTaskEdges: SubTaskEdgeHint[]; missing: UnassignedNode[] } | null {
+): {
+  subTasks: SubTaskDecl[];
+  subTaskEdges: SubTaskEdgeHint[];
+  missing: UnassignedNode[];
+  gaps: FormGap[];
+} | null {
   const subTasks: SubTaskDecl[] = [];
   const missing: UnassignedNode[] = [];
+  const gaps: FormGap[] = [];
 
   for (const node of expanded.nodes) {
     const candidates = expanded.agentsByNodeKey.get(node.nodeKey) ?? [];
@@ -446,12 +518,18 @@ function buildSubTasksFromTemplate(
 
     switch (node.kind) {
       case 'nxs': {
-        const actionTemplate = synthesizeNxsActionTemplate(
+        const synthesized = synthesizeNxsActionTemplate(
           node,
           resolution,
           targetCatalogEntries,
-          inputSlotReads
+          inputSlotReads,
+          prompt
         );
+        if (!synthesized.ok) {
+          gaps.push(synthesized.gap);
+          break;
+        }
+        const actionTemplate = synthesized.template;
         subTasks.push({
           kind: 'nxs',
           subTaskKey: node.nodeKey,
@@ -489,8 +567,8 @@ function buildSubTasksFromTemplate(
     }
   }
 
-  if (missing.length > 0) {
-    return { subTasks: [], subTaskEdges: [], missing };
+  if (missing.length > 0 || gaps.length > 0) {
+    return { subTasks: [], subTaskEdges: [], missing, gaps };
   }
 
   // Build edges from workflow edges
@@ -502,7 +580,7 @@ function buildSubTasksFromTemplate(
     outputSlotRef: edge.outputSlotRef,
   }));
 
-  return { subTasks, subTaskEdges, missing: [] };
+  return { subTasks, subTaskEdges, missing: [], gaps: [] };
 }
 
 // ─── Entry point ───
@@ -611,6 +689,21 @@ export async function decomposeLexically(
       reasonDetail: `no_capable_agent: capabilities without visible agents: ${built.missing
         .map(describeUnassigned)
         .join(', ')}`,
+    };
+  }
+
+  // Rights before words: a node nobody may take is answered above; only
+  // then are the node's values asked for.
+  if (built.gaps.length > 0) {
+    return {
+      kind: 'missing_value',
+      candidateIntents: candidateIntents.map(i => i.intentId),
+      selectedIntent: selectedIntentId,
+      candidateTemplates: allTemplates,
+      selectedTemplate: selectedTemplate.templateId,
+      requiredCapabilities: [...selectedIntentCaps],
+      gaps: built.gaps,
+      reasonDetail: describeGaps(built.gaps),
     };
   }
 

@@ -230,7 +230,9 @@ export class DbLexiconTransformerPlanner
         ? this.buildLexicalTraceAmbiguous(request, resolution, decomposed, rejection)
         : decomposed.kind === 'no_intent'
           ? this.buildLexicalTraceNoIntent(request, resolution, decomposed, rejection)
-          : this.buildLexicalTraceBlocked(request, resolution, rejection);
+          : decomposed.kind === 'missing_value'
+            ? this.buildLexicalTraceMissingValue(request, resolution, decomposed, rejection)
+            : this.buildLexicalTraceBlocked(request, resolution, rejection);
     if (branch === 'preflight_preferred_agents') {
       trace.branch = branch;
       trace.operatorPreference = {
@@ -600,6 +602,7 @@ export class DbLexiconTransformerPlanner
       case 'ambiguous':
       case 'no_intent':
       case 'blocked':
+      case 'missing_value':
         return this.rejectUnmappable(request, resolution, decomposed, 'lexical_decomposition');
       case 'no_agent': {
         const rejection = reject('no_capable_agent', decomposed.reasonDetail);
@@ -845,6 +848,38 @@ export class DbLexiconTransformerPlanner
     trace.preflightOutcome = 'not_applicable';
     trace.lexicalMatches = lexicalMatchesFromResolution(resolution);
     trace.planOutcome = 'plan_rejected_ambiguous'; // closest available enum for "no intent matched"
+    trace.rejectionReason = rejection.reason;
+    trace.rejectionDetail = rejection.reasonDetail;
+    return trace;
+  }
+
+  /**
+   * The intent and template were found; the words left a value of the
+   * node open (AMEND-nexus-lexicon-operation-forms-v0-1-0, DRAFT, Law 3).
+   */
+  private buildLexicalTraceMissingValue(
+    request: NormalPlannerRequest,
+    resolution: ReturnType<typeof resolveLexical>,
+    decomposed: {
+      candidateIntents: NonEmpty[];
+      selectedIntent: NonEmpty;
+      candidateTemplates: NonEmpty[];
+      selectedTemplate: NonEmpty;
+      requiredCapabilities: NonEmpty[];
+    },
+    rejection: PlanRejection
+  ): PlannerPlanTrace {
+    const trace = this.baseTrace(buildPromptDigest(request.prompt), nowIso() as IsoTimestamp);
+    trace.runId = request.runId;
+    trace.branch = 'lexical_decomposition';
+    trace.preflightOutcome = 'not_applicable';
+    trace.lexicalMatches = lexicalMatchesFromResolution(resolution);
+    trace.candidateIntents = [...decomposed.candidateIntents];
+    trace.selectedIntent = decomposed.selectedIntent;
+    trace.candidateTemplates = [...decomposed.candidateTemplates];
+    trace.selectedTemplate = decomposed.selectedTemplate;
+    trace.requiredCapabilities = [...decomposed.requiredCapabilities];
+    trace.planOutcome = 'plan_rejected_ambiguous'; // the PlannerPlanTrace enum's refusal for "the words do not settle it"
     trace.rejectionReason = rejection.reason;
     trace.rejectionDetail = rejection.reasonDetail;
     return trace;

@@ -1,4 +1,4 @@
-{"schemaVersion":"v1","recordCount":85,"contentDigest":"ca802625d9a45dff03e61c752849b21cd6090774782f7670590b4a6ff9dff461","signedAt":"2026-05-22T05:40:53.314Z","signature":"KRN2m8mmuN1dzpV8f5RmmKcBRcjBBtTSCjdxOhfKU6QaMfg78K8PYwfKy2h9M5nUE0vsikXET_ctXpqx1z3ZDA"}
+{"schemaVersion":"v1","recordCount":86,"contentDigest":"e4cb38d4b9e5e594218b9fee0d26c406a383042c20d1867e87516a1049bdc9e4","signedAt":"2026-12-15T04:25:07.917Z","signature":"yetft5T1e5JNXN22JewheYowIOVIaPFsrb59aNo8CaYKSNQVjRI7MbIUXos7y8tNcge_TOWyTqHP8oHJhF6zCA"}
 {"canonicalTerm":"read","phraseClass":"verb","rawTerm":"pull","source":"manual_v1"}
 {"canonicalTerm":"read","phraseClass":"verb","rawTerm":"fetch","source":"manual_v1"}
 {"canonicalTerm":"read","phraseClass":"verb","rawTerm":"get","source":"manual_v1"}
@@ -30,8 +30,7 @@
 {"canonicalTerm":"read","phraseClass":"verb","rawTerm":"view","source":"mail_seed_v1"}
 {"canonicalTerm":"read","phraseClass":"verb","rawTerm":"open","source":"mail_seed_v1"}
 {"canonicalTerm":"read","phraseClass":"verb","rawTerm":"reread","source":"mail_seed_v1"}
-{"canonicalTerm":"send","phraseClass":"verb","rawTerm":"mail","source":"mail_seed_v1"}
-{"canonicalTerm":"send","phraseClass":"verb","rawTerm":"email","source":"mail_seed_v1"}
+{"canonicalTerm":"send","phraseClass":"verb","rawTerm":"send","source":"operation_forms_v1"}
 {"canonicalTerm":"send","phraseClass":"verb","rawTerm":"reply","source":"mail_seed_v1"}
 {"canonicalTerm":"send","phraseClass":"verb","rawTerm":"respond","source":"mail_seed_v1"}
 {"canonicalTerm":"send","phraseClass":"verb","rawTerm":"respond to","source":"mail_seed_v1"}
@@ -60,8 +59,10 @@
 {"canonicalTerm":"search","phraseClass":"verb","rawTerm":"hunt","source":"mail_seed_v1"}
 {"canonicalTerm":"search","phraseClass":"verb","rawTerm":"locate","source":"mail_seed_v1"}
 {"canonicalTerm":"email_message","phraseClass":"noun","rawTerm":"email","source":"mail_seed_v1"}
+{"canonicalTerm":"send","phraseClass":"verb","rawTerm":"email","source":"mail_seed_v1"}
 {"canonicalTerm":"email_message","phraseClass":"noun","rawTerm":"emails","source":"mail_seed_v1"}
 {"canonicalTerm":"email_message","phraseClass":"noun","rawTerm":"mail","source":"mail_seed_v1"}
+{"canonicalTerm":"send","phraseClass":"verb","rawTerm":"mail","source":"mail_seed_v1"}
 {"canonicalTerm":"email_message","phraseClass":"noun","rawTerm":"message","source":"mail_seed_v1"}
 {"canonicalTerm":"email_message","phraseClass":"noun","rawTerm":"messages","source":"mail_seed_v1"}
 {"canonicalTerm":"email_inbox","phraseClass":"noun","rawTerm":"inbox","source":"mail_seed_v1"}

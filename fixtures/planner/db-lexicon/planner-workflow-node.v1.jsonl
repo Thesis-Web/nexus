@@ -1,4 +1,4 @@
-{"schemaVersion":"v1","recordCount":17,"contentDigest":"5f396bc41df1695af94fca1ba73809ebca53eca750f1b92bfe2de620c6ab4bc9","signedAt":"2026-05-22T05:40:53.362Z","signature":"ztaI0ir6artf6MpkV17g8lXzHGyDs-d1LOHiuAXtO2UCZ6y0pn0m0acVfH2fTR3XFXsB0RxYEt86iWJZi3pADw"}
+{"schemaVersion":"v1","recordCount":17,"contentDigest":"06e7949054f5b218ee57138b6dff6e6a2b39c7165c3305387fbdbaeb6c165a6b","signedAt":"2026-12-15T04:25:07.962Z","signature":"k3cBc2EIrjByHPy-ZMlBH3f4xVZH3ehJ3EgJmra8WJyQxvcaNIaUQoD_I76fqcbLDkdrU1TiptKxigyH7XoGAg"}
 {"capability":"read:record:single","expectedOutputSlots":["inventory_current"],"kind":"nxs","nodeKey":"read_inventory","templateId":"workflow_inventory_adjust_from_receiving_v1"}
 {"capability":"read:record:single","expectedOutputSlots":["adjusted_units"],"kind":"nvg","nodeKey":"compute_adjusted_units","templateId":"workflow_inventory_adjust_from_receiving_v1"}
 {"capability":"update:record:internal","expectedOutputSlots":["inventory_updated"],"kind":"nxs","nodeKey":"write_inventory","templateId":"workflow_inventory_adjust_from_receiving_v1"}
@@ -7,7 +7,7 @@
 {"capability":"read:record:bulk","expectedOutputSlots":["inbox_messages"],"kind":"nxs","nodeKey":"read_recent_inbox","templateId":"workflow_mail_read_inbox_recent_v1"}
 {"capability":"search:data","expectedOutputSlots":["search_results"],"kind":"nxs","nodeKey":"search_inbox","templateId":"workflow_mail_search_inbox_v1"}
 {"capability":"synthesize:content","expectedOutputSlots":["draft_body"],"kind":"nvg","nodeKey":"compose_message_body","templateId":"workflow_mail_compose_send_v1"}
-{"capability":"send:message:external","expectedOutputSlots":["send_receipt"],"kind":"nxs","nodeKey":"send_composed_message","templateId":"workflow_mail_compose_send_v1"}
+{"capability":"send:message:external","expectedOutputSlots":["send_receipt"],"kind":"nxs","nodeKey":"send_composed_message","operationForm":{"fields":[{"after":["from"],"many":false,"path":"from","required":true,"source":"value","valueClass":"email_address"},{"after":["to"],"many":true,"path":"to","required":true,"source":"value","valueClass":"email_address"},{"after":["about","subject","regarding"],"path":"subject","required":false,"source":"value","valueClass":"text","whenAbsent":""},{"fromNodeKey":"compose_message_body","path":"body","slotId":"draft_body","source":"slot"}]},"templateId":"workflow_mail_compose_send_v1"}
 {"capability":"read:record:single","expectedOutputSlots":["parent_message"],"kind":"nxs","nodeKey":"read_parent_message","templateId":"workflow_mail_reply_in_thread_v1"}
 {"capability":"send:message:external","expectedOutputSlots":["send_receipt"],"kind":"nxs","nodeKey":"send_reply_message","templateId":"workflow_mail_reply_in_thread_v1"}
 {"capability":"read:record:bulk","expectedOutputSlots":["inbox_messages"],"kind":"nxs","nodeKey":"read_recent_for_classify","templateId":"workflow_mail_respond_with_template_v1"}
