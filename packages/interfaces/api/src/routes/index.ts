@@ -182,6 +182,9 @@ export function registerAllRoutes(
     ...(deps.isAdminSigningKeyRegistered !== undefined
       ? { isAdminSigningKeyRegistered: deps.isAdminSigningKeyRegistered }
       : {}),
+    ...(deps.provisionApprovers !== undefined
+      ? { provisionApprovers: deps.provisionApprovers }
+      : {}),
     ...(deps.discardUnregisteredAdminKeypair !== undefined
       ? { discardUnregisteredAdminKeypair: deps.discardUnregisteredAdminKeypair }
       : {}),

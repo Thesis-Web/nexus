@@ -1120,6 +1120,15 @@ const MANIFEST_COMPILERS = 'config/compile/compilers.v1.yaml';
 const MANIFEST_RETURN_ENDPOINTS = 'config/output/compile-return.v1.yaml';
 
 export interface AdminWriterRouteDeps {
+  /**
+   * Provisions each named approver before an approval channel naming it is
+   * written: a server-held approver key and its public key in the approver
+   * registry (AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §3.3,
+   * blueprint §19.4). Throws (optionally with .statusCode) to refuse.
+   * Absent: channels are written unprovisioned, and the workspace bridge
+   * refuses every decision from them (fail-closed).
+   */
+  readonly provisionApprovers?: (principalIds: readonly string[]) => Promise<void>;
   readonly elevatedAuthProvider?: ElevatedAuthProvider;
   readonly manifestWriter?: ManifestWriter;
   readonly actorRegistry?: ActorRegistry;
@@ -2927,6 +2936,15 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
     idKey: 'channelId',
     createSchema: ApprovalChannelCreateSchema,
     updateSchema: ApprovalChannelUpdateSchema,
+    // Provision every named approver before the record is written.
+    preCreate: async body => {
+      if (deps.provisionApprovers) await deps.provisionApprovers(body.approverIds);
+    },
+    preUpdate: async (_id, body) => {
+      if (body.approverIds !== undefined && deps.provisionApprovers) {
+        await deps.provisionApprovers(body.approverIds);
+      }
+    },
     preDelete: (id, entries) =>
       assertNotLastEnabled(id, entries, 'channelId', 'cannot remove last enabled approval channel'),
   });

@@ -11,7 +11,13 @@
  * Invalid or missing mode config → refuse to start.
  */
 import path from 'node:path';
-import type { NvgService, NvgRoutingPolicy, RoutingTrailReader, NonEmpty } from '@nexus/contracts';
+import type {
+  NvgService,
+  NvgRoutingPolicy,
+  RoutingTrailReader,
+  NonEmpty,
+  Uuid,
+} from '@nexus/contracts';
 import { principalHoldsAdminRole } from '@nexus/contracts';
 import {
   loadAdminToken,
@@ -25,6 +31,7 @@ import {
   SqliteDelegationStore,
   SqlitePendingApprovalStore,
   SqliteApproverRegistry,
+  provisionApprover,
   JsonlLedgerBackend,
   JsonlRunLedgerWriter,
   mintRootDelegation,
@@ -434,6 +441,27 @@ export async function cmdServe(opts: ServeOptions): Promise<void> {
       (await loadAdminPublicKey(principalId as NonEmpty)) !== null,
     discardUnregisteredAdminKeypair: (principalId: string) =>
       discardUnregisteredAdminKeypair(keyDirectory, principalId),
+    // approval-ux AMEND §3.3 / blueprint §19.4: naming a principal as a
+    // channel approver gives it a server-held approver key and puts the
+    // public key in the approver registry. Unknown principal → 400.
+    provisionApprovers: async (principalIds: readonly string[]) => {
+      const principals = new SqlitePrincipalRegistry(db);
+      const approvers = new SqliteApproverRegistry(db);
+      for (const id of principalIds) {
+        if (!(await principals.get(id as Uuid))) {
+          throw Object.assign(new Error(`approver ${id}: no such principal`), {
+            statusCode: 400,
+          });
+        }
+      }
+      for (const id of principalIds) {
+        try {
+          await provisionApprover(id as NonEmpty, { registry: approvers });
+        } catch (err) {
+          throw Object.assign(new Error((err as Error).message), { statusCode: 400 });
+        }
+      }
+    },
     // §4.1 — best-effort: report any admin signing keypair as present.
     // The dashboard panel uses this to show the fallback CLI-instructions
     // block when missing; per-principal checking happens inside ModeSigner.

@@ -67,8 +67,14 @@ export async function generateApproverKeypair(approverId: NonEmpty): Promise<Key
     purpose: 'approver',
   };
   const keyPath = path.join('keys', 'approvers', `${approverId}.keypair.json`);
-  await fs.mkdir(path.dirname(keyPath), { recursive: true });
-  await fs.writeFile(keyPath, JSON.stringify(pair, null, 2), 'utf-8');
+  await fs.mkdir(path.dirname(keyPath), { recursive: true, mode: 0o700 });
+  // A private signing key: readable by its owner only. 'wx' refuses to
+  // overwrite a key that already exists.
+  await fs.writeFile(keyPath, JSON.stringify(pair, null, 2), {
+    encoding: 'utf-8',
+    mode: 0o600,
+    flag: 'wx',
+  });
   return pair;
 }
 

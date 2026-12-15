@@ -38,17 +38,49 @@ function rowToApprover(row: ApproverRow): Approver {
   };
 }
 
+/** The actor classes that are a person (people-access amendment). */
+const HUMAN_CLASSES_SQL = "'HUMAN', 'HUMAN_WITH_COPILOT'";
+
 export class SqliteApproverRegistry implements ApproverRegistry {
   constructor(private readonly db: Database.Database) {}
 
-  /** Interface method: returns just the public key string or null */
+  /**
+   * Interface method. An approver id is a principal id
+   * (AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §2.1; workspace spec
+   * §7.8). The key is held on that person's human actor row (§20.3). Exactly
+   * one keyed human row resolves; none or several resolve to no one.
+   */
   async getPublicKey(approverId: NonEmpty): Promise<Base64Url | null> {
-    const row = this.db
+    const rows = this.db
       .prepare(
-        'SELECT approver_public_key FROM actors WHERE actor_id = ? AND approver_public_key IS NOT NULL'
+        `SELECT approver_public_key FROM actors
+          WHERE principal_id = ? AND actor_class IN (${HUMAN_CLASSES_SQL})
+            AND approver_public_key IS NOT NULL`
       )
-      .get(approverId) as { approver_public_key: string } | undefined;
-    return row ? row.approver_public_key : null;
+      .all(approverId) as { approver_public_key: string }[];
+    return rows.length === 1 ? rows[0]!.approver_public_key : null;
+  }
+
+  /**
+   * Makes a principal an approver: stores the public key on the person's one
+   * human actor row. Refuses a principal with no human actor, or several.
+   */
+  async registerForPrincipal(
+    principalId: NonEmpty,
+    publicKey: Base64Url,
+    channels: readonly string[]
+  ): Promise<void> {
+    const humans = this.db
+      .prepare(
+        `SELECT actor_id FROM actors WHERE principal_id = ? AND actor_class IN (${HUMAN_CLASSES_SQL})`
+      )
+      .all(principalId) as { actor_id: string }[];
+    if (humans.length !== 1) {
+      throw new Error(
+        `approver ${principalId}: needs exactly one human actor, found ${humans.length}`
+      );
+    }
+    await this.register(humans[0]!.actor_id as Uuid, publicKey, [...channels]);
   }
 
   /** Interface method: register an approver by updating their actor row */
@@ -60,14 +92,17 @@ export class SqliteApproverRegistry implements ApproverRegistry {
       .run(publicKey, JSON.stringify(channels), actorId);
   }
 
-  /** Helper: get full approver record (not part of interface contract) */
+  /** Helper: the approver record for a principal, on the same terms as getPublicKey. */
   async get(approverId: NonEmpty): Promise<Approver | null> {
-    const row = this.db
+    const rows = this.db
       .prepare(
-        'SELECT actor_id, display_name, approver_public_key, approver_channels, registered_at FROM actors WHERE actor_id = ? AND approver_public_key IS NOT NULL'
+        `SELECT actor_id, display_name, approver_public_key, approver_channels, registered_at
+           FROM actors
+          WHERE principal_id = ? AND actor_class IN (${HUMAN_CLASSES_SQL})
+            AND approver_public_key IS NOT NULL`
       )
-      .get(approverId) as ApproverRow | undefined;
-    return row ? rowToApprover(row) : null;
+      .all(approverId) as ApproverRow[];
+    return rows.length === 1 ? rowToApprover(rows[0]!) : null;
   }
 
   /** Helper: list all approvers (not part of interface contract) */

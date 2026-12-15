@@ -2578,3 +2578,100 @@ describe('admin-writer without modeSigner', () => {
     expect(res.status).toBe(501);
   });
 });
+
+// ── Naming an approver provisions it (approval-ux AMEND §3.3, blueprint §19.4) ──
+// The writer provisions every named approver (server-held approver key, public
+// key in the approver registry) BEFORE the channel record is written. A
+// principal that cannot be provisioned is refused and nothing is written.
+describe('admin-writer — approval channel approvers are provisioned', () => {
+  let server: Server;
+  let port: number;
+  let manifestWriter: ReturnType<typeof createMockManifestWriter>;
+  const provisioned: string[][] = [];
+  let refuse: string | null = null;
+  const STORE_KEY = 'config/channels/channels.v1.yaml:channels';
+
+  beforeAll(async () => {
+    const fixture = buildApp({
+      extraDeps: {
+        provisionApprovers: async (ids: readonly string[]) => {
+          if (refuse !== null && ids.includes(refuse)) {
+            throw Object.assign(new Error(`approver ${refuse}: needs exactly one human actor`), {
+              statusCode: 400,
+            });
+          }
+          provisioned.push([...ids]);
+        },
+      },
+    });
+    const r = await fixture.start();
+    port = r.port;
+    server = r.server;
+    manifestWriter = fixture.manifestWriter;
+  });
+  afterAll(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  beforeEach(() => {
+    manifestWriter._store.clear();
+    provisioned.length = 0;
+    refuse = null;
+  });
+  const url = (p: string): string => `http://127.0.0.1:${port}${p}`;
+
+  it('POST provisions the named approvers, then writes the channel', async () => {
+    const res = await fetch(url('/workspace/admin/setup/approval-channels'), {
+      method: 'POST',
+      headers: adminHeaders(),
+      body: JSON.stringify({
+        channelId: 'inbox',
+        channelType: 'dashboard',
+        configuration: {},
+        approverIds: ['p-1', 'p-2'],
+        enabled: true,
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(provisioned).toEqual([['p-1', 'p-2']]);
+    expect(manifestWriter._store.get(STORE_KEY)?.[0]?.['approverIds']).toEqual(['p-1', 'p-2']);
+  });
+
+  it('PUT approverIds provisions them; a PUT without approverIds provisions nothing', async () => {
+    manifestWriter._store.set(STORE_KEY, [
+      {
+        channelId: 'cli',
+        channelType: 'cli',
+        configuration: {},
+        approverIds: ['p-1'],
+        enabled: true,
+      },
+    ]);
+    const put = (body: unknown) =>
+      fetch(url('/workspace/admin/setup/approval-channels/cli'), {
+        method: 'PUT',
+        headers: adminHeaders(),
+        body: JSON.stringify(body),
+      });
+    expect((await put({ approverIds: ['p-3'] })).status).toBe(200);
+    expect((await put({ enabled: true })).status).toBe(200);
+    expect(provisioned).toEqual([['p-3']]);
+  });
+
+  it('a principal that cannot be provisioned is refused and nothing is written', async () => {
+    refuse = 'p-bad';
+    const res = await fetch(url('/workspace/admin/setup/approval-channels'), {
+      method: 'POST',
+      headers: adminHeaders(),
+      body: JSON.stringify({
+        channelId: 'inbox',
+        channelType: 'dashboard',
+        configuration: {},
+        approverIds: ['p-1', 'p-bad'],
+        enabled: true,
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain('exactly one human actor');
+    expect(manifestWriter._store.get(STORE_KEY) ?? []).toEqual([]);
+  });
+});

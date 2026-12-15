@@ -449,6 +449,8 @@ export interface ApiDependencies {
   isAdminSigningKeyRegistered?: (principalId: string) => Promise<boolean>;
   /** Law E — destroys an admin keypair that was never registered. */
   discardUnregisteredAdminKeypair?: (principalId: string) => Promise<boolean>;
+  /** Provisions named approval-channel approvers (approval-ux AMEND §3.3). */
+  provisionApprovers?: (principalIds: readonly string[]) => Promise<void>;
 
   // ── F4.1 SigningCouncil — federated mutation aggregator ─────────────────
   /**

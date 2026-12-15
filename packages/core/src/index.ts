@@ -72,6 +72,8 @@ export {
   STORE_CHANNEL_KINDS,
 } from './approval/channels/store-channels.js';
 export { loadChannelManifest } from './manifest/channels/channel-manifest-loader.js';
+export { provisionApprover } from './approval/provision-approver.js';
+export type { ProvisionApproverDeps } from './approval/provision-approver.js';
 export { ApprovalChannelFactoryRegistry } from './manifest/channels/channel-factory-registry.js';
 export type { StoreApprovalChannelOptions } from './approval/channels/store-channels.js';
 
