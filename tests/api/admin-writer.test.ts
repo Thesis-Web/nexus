@@ -2216,6 +2216,20 @@ describe('admin-writer admin-keys routes', () => {
     expect(res.status).toBe(200);
   });
 
+  it('DELETE /admin-keys/:keyId — a key id that is not a UUID can never name another file', async () => {
+    const { readFile, writeFile } = await import('node:fs/promises');
+    const { join } = await import('node:path');
+    // The control-plane keypair lives one directory above admins/.
+    const controlPlane = join(tmpKeyDir, 'dev.keypair.json');
+    await writeFile(controlPlane, JSON.stringify(SAMPLE_KEYPAIR), 'utf-8');
+    const res = await fetch(
+      url(`/workspace/admin/setup/admin-keys/${encodeURIComponent('../dev')}`),
+      { method: 'DELETE', headers: headers() }
+    );
+    expect(res.status).toBe(400);
+    expect(JSON.parse(await readFile(controlPlane, 'utf-8'))).toEqual(SAMPLE_KEYPAIR);
+  });
+
   it('DELETE /admin-keys/:keyId — 404 for unknown key', async () => {
     const res = await fetch(
       url('/workspace/admin/setup/admin-keys/77777777-7777-7777-7777-777777777777'),

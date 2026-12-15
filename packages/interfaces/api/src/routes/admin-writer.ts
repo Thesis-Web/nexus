@@ -3012,8 +3012,12 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
       parsePayload: () => ({ ok: true, data: {} as Record<string, never> }),
       handler: async (_payload, ctx) => {
         const keyId = String(ctx.req.params['keyId']);
-        if (!keyId) {
-          return { kind: 'failed', reason: 'keyId required', statusCode: 400 };
+        // The id becomes part of a file path. It must be a principal id
+        // (a UUID) and nothing else: `../dev` named the control-plane
+        // keypair, and this route deleted it. The upload route has
+        // always required a UUID (AdminKeyUploadSchema).
+        if (!z.string().uuid().safeParse(keyId).success) {
+          return { kind: 'failed', reason: 'keyId must be a principal id (UUID)', statusCode: 400 };
         }
         // Self-lockout guard: cannot delete the elevated admin's own signing keypair.
         if (keyId === ctx.opener) {
