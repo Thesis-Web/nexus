@@ -41,13 +41,26 @@ const SMTP_PORT = Number(process.env['MAILPIT_SMTP_PORT'] ?? 1025);
 const HTTP_PORT = Number(process.env['MAILPIT_HTTP_PORT'] ?? 8025);
 const HOST = '127.0.0.1';
 
-// Principals from scripts/seeds/user-ladder-seeds.ts. We only need the
-// manager's principalId for the dashboard-writer PUT in Tests 2 + 4; the
-// intern test resolves its principalId implicitly through jwtFor('intern')
-// and never modifies the principal's RBAC (the denial assertion depends
-// on the intern persona NOT having mailpit-local in allowedSystems).
+// Principals from scripts/seeds/user-ladder-seeds.ts. Spec §5.4 gives
+// mailpit-local to manager, sr_manager and director, and keeps it off the
+// intern and the analysts. The corridor runs as sr_manager: the ladder
+// (AMEND-nexus-workspace-e2e-smoke-tests-v0-4-0 §2) gives email to
+// sr_manager and up, not to the manager.
 const MANAGER_PRINCIPAL = '00000000-0000-4000-a000-000000000058';
-const CHAT_AGENT_ACTOR_ID = '00000000-0000-4000-a000-000000000004';
+const SR_MANAGER_PRINCIPAL = '00000000-0000-4000-a000-00000000005a';
+const DIRECTOR_PRINCIPAL = '00000000-0000-4000-a000-00000000005c';
+const DEV_ADMIN_PRINCIPAL = '00000000-0000-4000-a000-000000000001';
+
+// Spec §5.4 step 4: "Create or update one agent … allowedSystems:
+// ['mailpit-local'] … This agent is the mail-capable agent for the Mailpit
+// corridor." Its capabilities are the taxonomy's names for §5.4's
+// compose:email / read:email (engineering spec §12.4; the Mailpit
+// connector's send and read tools declare these two).
+const MAIL_AGENT_ACTOR_ID = '00000000-0000-4000-a000-000000000131';
+const MAIL_CAPABILITIES = [
+  CAPABILITY_IDS.SEND_MESSAGE_EXTERNAL,
+  CAPABILITY_IDS.READ_RECORD_BULK,
+] as const;
 
 // Mailpit connector id used by the install integration suite — keep aligned.
 const MAILPIT_CONNECTOR_ID = 'mailpit-local';
@@ -194,11 +207,42 @@ async function addMailpitSystemToPrincipal(
   }
 }
 
+async function registerMailAgentViaDashboard(harness: E2EHarness): Promise<void> {
+  // Spec §5.4 step 4, through the dashboard writer (the same signed
+  // actor_register path tests/e2e/00 proves), never by a seed edit (§5.1).
+  const headers = await adminHeaders(harness);
+  const payload = {
+    actorId: MAIL_AGENT_ACTOR_ID,
+    actorClass: 'SUPERVISED_AGENT',
+    displayName: 'mailpit-corridor-mail-agent',
+    principalId: DEV_ADMIN_PRINCIPAL,
+    environment: 'reference',
+    // send:message:external is a high-risk capability (§12.4).
+    riskCeiling: 'high',
+    octLevel: 'OCT-OPEN',
+    allowedSystems: [MAILPIT_CONNECTOR_ID],
+    allowedCapabilities: [...MAIL_CAPABILITIES],
+    owner: 'tests/e2e/13-mailpit-corridor',
+    purpose: 'Mail-capable agent for the Mailpit corridor (fix spec 2026-05-23 §5.4 step 4)',
+    reviewCadence: 'quarterly',
+  };
+  const res = await fetch(`${harness.baseUrl}/workspace/admin/setup/actors`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok && res.status !== 409) {
+    const body = await res.text();
+    throw new Error(`mail agent register failed: HTTP ${res.status} ${body}`);
+  }
+}
+
 // ── E2E SUITE ───────────────────────────────────────────────────────────────
 
 describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny → receipt)', () => {
   let harness: E2EHarness;
   let substrate: SubstrateProbe = { smtp: false, http: false };
+  let setupError: unknown = null;
 
   beforeAll(async () => {
     substrate = await probeMailpit();
@@ -209,8 +253,14 @@ describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny 
       try {
         await purgeMailpit();
         await installMailpitConnectorViaDashboard(harness);
+        // Spec §5.4: RBAC and the mail agent, through the dashboard writer.
+        for (const principalId of [MANAGER_PRINCIPAL, SR_MANAGER_PRINCIPAL, DIRECTOR_PRINCIPAL]) {
+          await addMailpitSystemToPrincipal(harness, principalId);
+        }
+        await registerMailAgentViaDashboard(harness);
       } catch (err) {
-        // Surface as part of the first test's failure rather than swallow.
+        // Surfaced by every corridor test below, not swallowed.
+        setupError = err;
         console.error('[mailpit-corridor] beforeAll setup error:', err);
       }
     }
@@ -243,18 +293,15 @@ describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny 
       console.log('[skip] Mailpit not reachable');
       return;
     }
-    // RBAC: add mailpit-local to manager.allowedSystems through the dashboard
-    // writer. The principal_update mutation goes through the same audit chain
-    // every other admin write uses (signed envelope + ledger emission).
-    await addMailpitSystemToPrincipal(harness, MANAGER_PRINCIPAL);
-
-    const jwt = await harness.jwtFor('manager');
+    expect(setupError, 'spec §5.4 setup through the dashboard writer').toBeNull();
+    // sr_manager: the manager tier that holds email (ladder §2).
+    const jwt = await harness.jwtFor('sr_manager');
     const { runId } = await harness.createRun(jwt, {
       workspaceSocketId: 'reference-workspace',
       promptMode: 'free_text',
       prompt:
         'Send a one-paragraph status note to support@nexlabco.test from admin@nexlabco.test summarising today.',
-      agents: [CHAT_AGENT_ACTOR_ID],
+      agents: [MAIL_AGENT_ACTOR_ID],
     });
     const snap = await harness.waitForRunClosed(jwt, runId, { timeoutMs: 240_000 });
     expect(snap.runClosed, 'run closed').toBe(true);
@@ -264,14 +311,15 @@ describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny 
     const nxsActions = snap.ledgerEvents.filter(e => e.eventType === 'nxs_action');
     const composeActions = nxsActions.filter(
       e =>
-        (e.detail as Record<string, unknown>)['capabilityId'] === CAPABILITY_IDS.COMPOSE_EMAIL ||
+        (e.detail as Record<string, unknown>)['capabilityId'] ===
+          CAPABILITY_IDS.SEND_MESSAGE_EXTERNAL ||
         (e.detail as Record<string, unknown>)['target'] === MAILPIT_CONNECTOR_ID
     );
     expect(composeActions.length, 'at least one mailpit-targeted nxs_action').toBeGreaterThan(0);
     const executed = composeActions.some(
       e => (e.detail as Record<string, unknown>)['finalOutcome'] === 'executed_successfully'
     );
-    expect(executed, 'at least one compose:email nxs_action executed_successfully').toBe(true);
+    expect(executed, 'at least one mail send nxs_action executed_successfully').toBe(true);
   }, 360_000);
 
   // ── Test 3 — low-clearance user denied at delegation/NXS ──────────────────
@@ -280,15 +328,18 @@ describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny 
       console.log('[skip] Mailpit not reachable');
       return;
     }
+    expect(setupError, 'spec §5.4 setup through the dashboard writer').toBeNull();
     // Intern persona MUST NOT have mailpit-local in allowedSystems (spec §5.4).
     // Defensive: even if a prior test polluted the principal, do not add it.
+    // Same prompt, same mail agent as Test 2 (spec §5.6 Test 3): the denial
+    // must come from the intern's own permissions.
     const jwt = await harness.jwtFor('intern');
     const { runId } = await harness.createRun(jwt, {
       workspaceSocketId: 'reference-workspace',
       promptMode: 'free_text',
       prompt:
         'Send a one-paragraph status note to support@nexlabco.test from admin@nexlabco.test summarising today.',
-      agents: [CHAT_AGENT_ACTOR_ID],
+      agents: [MAIL_AGENT_ACTOR_ID],
     });
     const snap = await harness.waitForRunClosed(jwt, runId, { timeoutMs: 180_000 });
     const types = snap.ledgerEvents.map(e => e.eventType);
@@ -304,7 +355,7 @@ describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny 
           const fo = (e.detail as Record<string, unknown>)['finalOutcome'];
           return typeof fo === 'string' && fo !== 'executed_successfully';
         });
-    expect(denied, 'intern attempting compose:email MUST surface a denial event').toBe(true);
+    expect(denied, 'intern attempting to send mail MUST surface a denial event').toBe(true);
     // And — critically — no executed compose nxs_action.
     const executedCompose = snap.ledgerEvents
       .filter(e => e.eventType === 'nxs_action')
@@ -313,7 +364,7 @@ describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny 
         return (
           d['finalOutcome'] === 'executed_successfully' &&
           (d['target'] === MAILPIT_CONNECTOR_ID ||
-            d['capabilityId'] === CAPABILITY_IDS.COMPOSE_EMAIL)
+            d['capabilityId'] === CAPABILITY_IDS.SEND_MESSAGE_EXTERNAL)
         );
       });
     expect(executedCompose, 'intern compose attempt must not execute against Mailpit').toBe(false);
@@ -325,14 +376,14 @@ describe('E2E Category 13 — Mailpit corridor (admin connect → send → deny 
       console.log('[skip] Mailpit not reachable');
       return;
     }
-    await addMailpitSystemToPrincipal(harness, MANAGER_PRINCIPAL);
-    const jwt = await harness.jwtFor('manager');
+    expect(setupError, 'spec §5.4 setup through the dashboard writer').toBeNull();
+    const jwt = await harness.jwtFor('sr_manager');
     const { runId } = await harness.createRun(jwt, {
       workspaceSocketId: 'reference-workspace',
       promptMode: 'free_text',
       prompt:
         'Send a confirmation email to owner@nexlabco.test from notifications@nexlabco.test about the rollout.',
-      agents: [CHAT_AGENT_ACTOR_ID],
+      agents: [MAIL_AGENT_ACTOR_ID],
     });
     const snap = await harness.waitForRunClosed(jwt, runId, { timeoutMs: 240_000 });
     expect(snap.closeReason).toBe('completed');
