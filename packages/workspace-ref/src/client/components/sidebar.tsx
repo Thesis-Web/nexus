@@ -1,6 +1,8 @@
 // packages/workspace-ref/src/client/components/sidebar.tsx
 // Blueprint §3.3 (shell), §3.5.4 (file artifacts), §3.5.1 (run tracking).
 
+import type { ReactNode } from 'react';
+
 export type RunOutcome = 'success' | 'denied' | 'error' | 'cancelled';
 
 export interface RunEntry {
@@ -36,6 +38,8 @@ interface SidebarProps {
    * is being worked on.
    */
   pendingRun?: { title: string } | null;
+  /** Shown above the runs: what waits on the person (approval-ux §3.4). */
+  top?: ReactNode;
 }
 
 function timeAgo(iso: string): string {
@@ -54,9 +58,11 @@ export function Sidebar({
   files,
   onSelectRun,
   pendingRun = null,
+  top = null,
 }: SidebarProps) {
   return (
     <aside className="nx-sidebar">
+      {top}
       <div className="nx-sidebar-section">
         <div className="nx-sidebar-label">Runs</div>
         {runs.length === 0 && pendingRun === null && (

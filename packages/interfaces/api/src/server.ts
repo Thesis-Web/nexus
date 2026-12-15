@@ -39,6 +39,7 @@ import type {
   LoadedPolicyFile,
   ChainVerificationResult,
   ApprovalResponse,
+  ApprovalRequest,
   Actor,
   Principal,
   DelegationContext,
@@ -378,6 +379,12 @@ export interface ApiDependencies {
   adminSignerRegistry?: AdminSignerRegistry;
   /** Workspace approval bridge [§7.5, blueprint §3.5.3, gate 17] */
   workspaceApprovalBridge?: WorkspaceApprovalBridge;
+  /**
+   * The signed-in person's approval inbox (AMEND approval-ux §3.3
+   * listPending(approverId = session.principalId); §3.4 "things waiting on
+   * you"): pending, unexpired requests on channels that name them.
+   */
+  pendingApprovalsFor?: (principalId: string) => Promise<ApprovalRequest[]>;
   /** Signature verification function (injected by bootstrap) [§7.4] */
   verifySignature?: (payload: string, signature: string, publicKey: string) => Promise<boolean>;
 

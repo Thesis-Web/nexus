@@ -134,6 +134,51 @@ describe('PlanCheckbackModal — Accept Suggestions flow', () => {
     expect(onAccepted).toHaveBeenCalledWith(NEW_RUN_ID);
   });
 
+  // AMEND-nexus-planner-db-lexicon-v0-2-1 §3.7: the re-issued run is the
+  // same request with the recommended agents — in the same workspace.
+  it('re-issues into the workspace the source run was sent to', async () => {
+    vi.spyOn(api, 'closeRun').mockResolvedValue({ ok: true, data: { ok: true as const } });
+    const createSpy = vi
+      .spyOn(api, 'createRun')
+      .mockResolvedValue({ ok: true, data: { runId: NEW_RUN_ID } });
+    render(
+      <PlanCheckbackModal
+        sourceRunId={SOURCE_RUN_ID}
+        payload={REJECTION_PAYLOAD}
+        prompt="pull the warehouse inventory"
+        preferredEndpointId={null}
+        workspaceSocketId="reference-workspace"
+        onDismiss={vi.fn()}
+        onAccepted={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /accept suggestions/i }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    expect(createSpy.mock.calls[0]![0]).toMatchObject({ workspaceSocketId: 'reference-workspace' });
+  });
+
+  // The run ledger keeps only the prompt's digest; without the request's
+  // text there is nothing to re-issue, and the button says so instead of
+  // closing the source run and failing.
+  it('without the request text, Accept is disabled and says why; nothing is closed', () => {
+    const closeSpy = vi.spyOn(api, 'closeRun');
+    render(
+      <PlanCheckbackModal
+        sourceRunId={SOURCE_RUN_ID}
+        payload={REJECTION_PAYLOAD}
+        prompt=""
+        preferredEndpointId={null}
+        onDismiss={vi.fn()}
+        onAccepted={vi.fn()}
+      />
+    );
+    const accept = screen.getByRole('button', { name: /accept suggestions/i });
+    expect((accept as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/send the request again/i)).toBeTruthy();
+    fireEvent.click(accept);
+    expect(closeSpy).not.toHaveBeenCalled();
+  });
+
   it('fails closed — does NOT call createRun when closeRun fails', async () => {
     const closeSpy = vi
       .spyOn(api, 'closeRun')

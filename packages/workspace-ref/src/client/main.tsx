@@ -19,9 +19,10 @@ import { useElevatedSession } from './hooks/use-elevated-session.js';
 import { useRoute } from './hooks/use-route.js';
 import { Login } from './components/login.js';
 import { Sidebar, type RunEntry, type RunOutcome } from './components/sidebar.js';
+import { WaitingOnYou } from './components/waiting-on-you.js';
 import { RunPendingNotice } from './components/run-pending-notice.js';
 import { PromptPanel, type PromptSubmission } from './components/prompt-panel.js';
-import { RunDisplay } from './components/run-display.js';
+import { RunDisplay, type SentRequest } from './components/run-display.js';
 import { AdminEntryButton } from './components/admin/admin-entry-button.js';
 import { AdminReauthGate } from './components/admin/admin-reauth-gate.js';
 import { SignOutButton } from './components/sign-out-button.js';
@@ -63,6 +64,9 @@ function App() {
   // The request between "Send" and the server's answer (F-26). It has no
   // run id yet; see RunPendingNotice.
   const [pendingRun, setPendingRun] = useState<{ title: string; startedAt: string } | null>(null);
+  // What this page sent for each run: the ledger keeps only the prompt's
+  // digest, and Accept Suggestions re-issues the same request (§3.7).
+  const [sentRequests, setSentRequests] = useState<Record<string, SentRequest>>({});
   const [selectedAgent, setSelectedAgent] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
   const [selectedWorkspace, setSelectedWorkspace] = useState('');
@@ -175,6 +179,14 @@ function App() {
             timestamp: new Date().toISOString(),
           };
           setRuns(prev => [newRun, ...prev]);
+          setSentRequests(prev => ({
+            ...prev,
+            [runId]: {
+              prompt: submission.prompt,
+              preferredEndpointId: submission.preferredEndpointId ?? null,
+              workspaceSocketId: submission.workspaceSocketId ?? null,
+            },
+          }));
           setActiveRunId(runId);
           runEvents.subscribe(runId);
           // Planner-rejection counter-suggestion arrived in the synchronous
@@ -220,6 +232,30 @@ function App() {
       }
     },
     [runEvents, selectedAgent, selectedModel, selectedWorkspace]
+  );
+
+  // Accept Suggestions opened a new run for the same request: list it,
+  // keep its request, and open it.
+  const handleRunReissued = useCallback(
+    (newRunId: string, sourceRunId: string) => {
+      setSentRequests(prev =>
+        prev[sourceRunId] ? { ...prev, [newRunId]: prev[sourceRunId]! } : prev
+      );
+      setRuns(prev => {
+        const source = prev.find(r => r.runId === sourceRunId);
+        const entry: RunEntry = {
+          runId: newRunId,
+          title: source?.title ?? 'Governed run',
+          status: 'open',
+          timestamp: new Date().toISOString(),
+        };
+        return [entry, ...prev];
+      });
+      setPlanRejection(null);
+      setActiveRunId(newRunId);
+      runEvents.subscribe(newRunId);
+    },
+    [runEvents]
   );
 
   // Handle file upload
@@ -394,6 +430,7 @@ function App() {
           files={files}
           onSelectRun={handleSelectRun}
           pendingRun={pendingRun}
+          top={<WaitingOnYou />}
         />
 
         <main className="nx-main">
@@ -411,6 +448,8 @@ function App() {
               chatWorkspaces={workspaces
                 .filter(w => w.selectable && w.entryMode === 'free_chat')
                 .map(w => w.name)}
+              sentRequest={activeRunId ? (sentRequests[activeRunId] ?? null) : null}
+              onRunReissued={handleRunReissued}
             />
           )}
 

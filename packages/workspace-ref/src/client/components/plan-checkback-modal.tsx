@@ -29,11 +29,14 @@ interface PlanCheckbackModalProps {
   sourceRunId: string;
   /** The planner-level checkback payload. */
   payload: PlannerCheckbackPayload;
-  /** Prompt to re-issue (lifted from the originating run state). The
-   *  modal can't compute this — caller passes it through. */
+  /** The request's text as the person sent it. The run ledger keeps only
+   *  its digest, so this comes from the page that sent it; empty when the
+   *  page no longer holds it (Accept is then disabled). */
   prompt: string;
   /** Optional model preference echo. */
   preferredEndpointId: string | null;
+  /** The workspace the source run was sent to; the re-issue goes there. */
+  workspaceSocketId?: string | null;
   /** Called when the user dismisses the modal — Cancel Run path OR
    *  after a successful Accept Suggestions submit. Parent re-renders
    *  without the modal. */
@@ -48,9 +51,11 @@ export function PlanCheckbackModal({
   payload,
   prompt,
   preferredEndpointId,
+  workspaceSocketId = null,
   onDismiss,
   onAccepted,
 }: PlanCheckbackModalProps) {
+  const canReissue = prompt.trim().length > 0;
   const [submitting, setSubmitting] = useState<'accept' | 'cancel' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -82,6 +87,9 @@ export function PlanCheckbackModal({
       };
       if (preferredEndpointId) {
         body['preferredEndpointId'] = preferredEndpointId;
+      }
+      if (workspaceSocketId) {
+        body['workspaceSocketId'] = workspaceSocketId;
       }
       const res = await createRun(body);
       if (!res.ok || !res.data?.runId) {
@@ -183,13 +191,21 @@ export function PlanCheckbackModal({
           )}
         </div>
 
+        {!canReissue && (
+          <p className="nx-checkback-modal-note">
+            This page no longer holds the request&apos;s text. Cancel this run and send the request
+            again with the suggested agents selected.
+          </p>
+        )}
         {error && <div className="nx-checkback-modal-error">{error}</div>}
 
         <footer className="nx-checkback-modal-actions">
           <button
             className="nx-btn nx-btn--approve"
             onClick={() => void acceptSuggestions()}
-            disabled={submitting !== null || payload.recommendedSelectedAgentIds.length === 0}
+            disabled={
+              submitting !== null || payload.recommendedSelectedAgentIds.length === 0 || !canReissue
+            }
           >
             {submitting === 'accept' ? 'Re-issuing…' : 'Accept Suggestions'}
           </button>

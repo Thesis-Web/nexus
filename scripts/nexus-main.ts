@@ -40,6 +40,7 @@ import {
   SqliteApproverRegistry,
   SqlitePendingApprovalStore,
   buildStoreApprovalChannels,
+  pendingApprovalsFor,
   loadPolicyBundleSet,
   BakedDelegationMint,
   validateConnectorManifestEntry,
@@ -2541,6 +2542,14 @@ const program = createCli({
       identityRecords: br.externals.identityRecords,
       connectorRecords: br.externals.connectorRecords,
       channelRecords: br.externals.channelRecords,
+      // AMEND approval-ux §3.3/§3.4: the signed-in person's approval inbox,
+      // read from the store Gate 05 writes to and the channels it enforces.
+      pendingApprovalsFor: (principalId: string) =>
+        pendingApprovalsFor(principalId, {
+          listPending: () => nxsApprovalStore.listPending(),
+          channelApprovers: channelId =>
+            br.externals.channelRecords.find(c => c.channelId === channelId)?.approverIds ?? null,
+        }),
       workspaceSockets: br.externals.workspaceSockets,
       orchestratorSockets: br.externals.orchestratorSockets,
       mailboxRecords: br.externals.mailboxRecords,

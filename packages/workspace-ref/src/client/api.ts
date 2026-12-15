@@ -193,6 +193,28 @@ export async function mintEventTicket(runId: string): Promise<ApiResponse<EventT
 
 // ── Approval ──────────────────────────────────────────────────────────────
 
+/** One request waiting on the signed-in person (spec §12.3.11 fields shown). */
+export interface PendingApprovalItem {
+  approvalId: string;
+  runId: string;
+  actionSummary: string;
+  contextSummary?: string;
+  proposedTarget?: { system?: string };
+  principalDisplayName?: string;
+  actorDisplayName?: string;
+  riskTier?: string;
+  issuedAt?: string;
+  expiresAt: string;
+}
+
+/**
+ * The signed-in person's approval inbox (AMEND approval-ux §3.3, §3.4):
+ * the server answers for the principal in the session, never another.
+ */
+export async function listPendingApprovals(): Promise<ApiResponse<PendingApprovalItem[]>> {
+  return apiFetch('/workspace/approvals/pending', { method: 'GET' });
+}
+
 export async function submitApproval(
   runId: string,
   approvalId: string,

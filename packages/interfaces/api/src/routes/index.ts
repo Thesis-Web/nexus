@@ -92,6 +92,9 @@ export function registerAllRoutes(
     ...(deps.adminSignerRegistry !== undefined
       ? { adminSignerRegistry: deps.adminSignerRegistry }
       : {}),
+    ...(deps.pendingApprovalsFor !== undefined
+      ? { pendingApprovalsFor: deps.pendingApprovalsFor }
+      : {}),
     ...(deps.workspaceApprovalBridge !== undefined
       ? { workspaceApprovalBridge: deps.workspaceApprovalBridge }
       : {}),

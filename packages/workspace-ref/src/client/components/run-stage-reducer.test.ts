@@ -132,6 +132,45 @@ describe('computeRunTimeline', () => {
     expect(timeline.closed).toBe(true);
   });
 
+  // AMEND approval-ux §3.4 / blueprint §3.5.1: while Gate 05 waits on a
+  // person, the run says so instead of a generic "passing the gates".
+  it('says a governed action is waiting for approval while Gate 05 waits', () => {
+    const waiting: RunEvent[] = [
+      ev('run_opened', {}, '2026-12-15T07:00:00.000Z'),
+      ev('plan_created', { planId: 'p9' }, '2026-12-15T07:00:01.000Z'),
+      ev('plan_confirmed', { planId: 'p9' }, '2026-12-15T07:00:02.000Z'),
+      ev('delegation_issued', {}, '2026-12-15T07:00:03.000Z'),
+      ev('node_dispatched', {}, '2026-12-15T07:00:04.000Z'),
+      ev(
+        'gate_05_require_approval',
+        { approvalId: 'appr-9', channelId: 'cli', timeoutMs: 300000 },
+        '2026-12-15T07:00:05.000Z'
+      ),
+    ];
+    const stage = computeRunTimeline(waiting).stages.find(s => s.id === 'nvg_wall')!;
+    expect(stage.status).toBe('active');
+    expect(stage.label).toBe('NXS gates — Governed action');
+    expect(stage.detailLines.join(' | ')).toMatch(/Waiting for approval on channel cli/);
+    expect(stage.detailLines.join(' | ')).not.toMatch(/Invoking model/);
+  });
+
+  it('once the action is decided, the wait is no longer shown', () => {
+    const decided: RunEvent[] = [
+      ev('run_opened', {}, '2026-12-15T07:00:00.000Z'),
+      ev('plan_confirmed', { planId: 'p9' }, '2026-12-15T07:00:02.000Z'),
+      ev('delegation_issued', {}, '2026-12-15T07:00:03.000Z'),
+      ev('node_dispatched', {}, '2026-12-15T07:00:04.000Z'),
+      ev(
+        'gate_05_require_approval',
+        { approvalId: 'a', channelId: 'cli' },
+        '2026-12-15T07:00:05.000Z'
+      ),
+      ev('nxs_action', { finalOutcome: 'executed_successfully' }, '2026-12-15T07:01:05.000Z'),
+    ];
+    const stage = computeRunTimeline(decided).stages.find(s => s.id === 'nvg_wall')!;
+    expect(stage.detailLines.join(' | ')).not.toMatch(/Waiting for approval/);
+  });
+
   it('surfaces an NVG denial as a failure on the nvg_wall stage', () => {
     const deniedEvents: RunEvent[] = [
       ev('run_opened', {}, '2026-05-09T00:03:00.000Z'),
@@ -316,6 +355,82 @@ describe('computeRunTimeline', () => {
       // extractor returns null rather than fabricating a phantom DAG.
       const timeline = computeRunTimeline(SUCCESS_EVENTS);
       expect(timeline.dag).toBeNull();
+    });
+
+    // AMEND approval-ux §3.4: while Gate 05 waits on a person, the step
+    // that asked says so; the wait ends with the step.
+    describe('a governed-action step waiting at Gate 05', () => {
+      const planned = (): RunEvent[] => [
+        ev('run_opened', {}, '2026-12-15T08:00:00.000Z'),
+        ev(
+          'plan_created',
+          { planId: 'p-mail', nodeCount: 2, edgeCount: 1 },
+          '2026-12-15T08:00:01.000Z'
+        ),
+        ev(
+          'orchestrator_dispatched',
+          {
+            selectedAgentCount: 2,
+            selectedAgents: [
+              {
+                taskId: 'compose',
+                agentId: 'writer',
+                expectedOutputSlots: ['draft_body'],
+                nodeType: 'nvg_dispatch',
+                taskSummary: 'nvg synthesize:content',
+                planOrderIndex: 0,
+                subTaskKey: 'compose_message_body',
+                inputSlotReads: [],
+              },
+              {
+                taskId: 'send',
+                agentId: 'mailer',
+                expectedOutputSlots: ['send_receipt'],
+                nodeType: 'nxs_dispatch',
+                taskSummary: 'send:message:external on mailpit-local/message',
+                planOrderIndex: 1,
+                subTaskKey: 'send_composed_message',
+                inputSlotReads: [{ fromSubTaskKey: 'compose_message_body', slotId: 'draft_body' }],
+              },
+            ],
+            edges: [
+              {
+                edgeId: 'e1',
+                sourceNodeId: 'compose',
+                targetNodeId: 'send',
+                edgeType: 'data_dependency',
+                outputSlotRef: 'draft_body',
+              },
+            ],
+          },
+          '2026-12-15T08:00:02.000Z'
+        ),
+        ev('node_dispatched', { nodeId: 'compose' }, '2026-12-15T08:00:03.000Z'),
+        ev('node_completed', { nodeId: 'compose' }, '2026-12-15T08:02:40.000Z'),
+        ev('node_dispatched', { nodeId: 'send' }, '2026-12-15T08:02:41.000Z'),
+        ev(
+          'gate_05_require_approval',
+          { approvalId: 'appr-1', channelId: 'cli', timeoutMs: 300000 },
+          '2026-12-15T08:02:42.000Z'
+        ),
+      ];
+
+      it('marks the dispatched governed-action step as waiting, with its channel', () => {
+        const dag = computeRunTimeline(planned()).dag!;
+        expect(dag.nodes.find(n => n.nodeId === 'send')!.awaitingApprovalOn).toBe('cli');
+        expect(dag.nodes.find(n => n.nodeId === 'compose')!.awaitingApprovalOn).toBeNull();
+      });
+
+      it('clears the wait when the step finishes', () => {
+        const events = [
+          ...planned(),
+          ev('nxs_action', { finalOutcome: 'executed_successfully' }, '2026-12-15T08:03:13.000Z'),
+          ev('node_completed', { nodeId: 'send' }, '2026-12-15T08:03:13.100Z'),
+        ];
+        expect(
+          computeRunTimeline(events).dag!.nodes.find(n => n.nodeId === 'send')!.awaitingApprovalOn
+        ).toBeNull();
+      });
     });
 
     it('extracts a 2-node DAG with edges + per-node status from a multi-node run', () => {

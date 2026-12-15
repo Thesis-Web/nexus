@@ -181,6 +181,13 @@ export interface RunDagNode {
   writtenSlots: string[];
   dispatchedAt: string | null;
   completedAt: string | null;
+  /**
+   * The approval channel this governed-action step is waiting on at Gate 05
+   * (AMEND approval-ux §3.4); null when it is not waiting. Gate 05's record
+   * names no step, so it is the one governed-action step dispatched and not
+   * finished when the approval was asked for.
+   */
+  awaitingApprovalOn: string | null;
 }
 
 export interface RunDagEdge {
@@ -289,6 +296,8 @@ const STAGE_DEFS: ReadonlyArray<StageDef> = [
       'node_timed_out',
       'node_skipped',
       'nxs_action',
+      // Gate 05 asked a person; the action is decided by an approver.
+      'gate_05_require_approval',
     ]),
   },
   {
@@ -689,7 +698,12 @@ const ACTION_STAGE_LABEL = 'NXS gates — Governed action';
  * the NVG wall and writes none.
  */
 function nodeStageLabel(own: RunEvent[]): string {
-  const actions = own.filter(e => e.type === 'nxs_action').length;
+  // An action waiting at Gate 05 is a governed action before it has an
+  // nxs_action record.
+  const actions = Math.max(
+    own.filter(e => e.type === 'nxs_action').length,
+    own.filter(e => e.type === 'gate_05_require_approval').length
+  );
   if (actions === 0) return MODEL_STAGE_LABEL;
   const nodes = own.filter(e => e.type === 'node_dispatched').length;
   return actions >= nodes ? ACTION_STAGE_LABEL : 'NXS gates and NVG Wall — Actions and model calls';
@@ -961,6 +975,7 @@ function extractDagState(events: RunEvent[]): RunDagState | null {
       writtenSlots: [],
       dispatchedAt: null,
       completedAt: null,
+      awaitingApprovalOn: null,
     });
   }
 
@@ -996,6 +1011,12 @@ function extractDagState(events: RunEvent[]): RunDagState | null {
   for (const n of nodes) nodesByNodeId.set(n.nodeId, n);
 
   for (const ev of events) {
+    if (ev.type === 'gate_05_require_approval') {
+      const asking = nodes.filter(n => n.nodeType === 'nxs_dispatch' && n.status === 'dispatched');
+      const channel = str(ev.detail?.['channelId']);
+      if (asking.length === 1 && channel !== null) asking[0]!.awaitingApprovalOn = channel;
+      continue;
+    }
     if (
       ev.type !== 'node_dispatched' &&
       ev.type !== 'node_completed' &&
@@ -1018,6 +1039,7 @@ function extractDagState(events: RunEvent[]): RunDagState | null {
       n.dispatchedAt = ts;
     } else if (ev.type === 'node_completed') {
       n.status = 'completed';
+      n.awaitingApprovalOn = null;
       n.completedAt = ts;
       const meta = detail['completionMetadata'];
       if (meta !== null && meta !== undefined && typeof meta === 'object') {
@@ -1043,15 +1065,18 @@ function extractDagState(events: RunEvent[]): RunDagState | null {
       }
     } else if (ev.type === 'node_failed') {
       n.status = 'failed';
+      n.awaitingApprovalOn = null;
       n.completedAt = ts;
       n.failureReason = str(detail['failureReason']);
       if (detail['governanceDenied'] === true) n.governanceDenied = true;
     } else if (ev.type === 'node_skipped') {
       n.status = 'skipped';
+      n.awaitingApprovalOn = null;
       n.completedAt = ts;
       n.failureReason = str(detail['reason']) ?? str(detail['failureReason']);
     } else if (ev.type === 'node_timed_out') {
       n.status = 'timed_out';
+      n.awaitingApprovalOn = null;
       n.completedAt = ts;
     } else if (ev.type === 'partial_result') {
       const slotId = str(detail['slotId']);
@@ -1192,12 +1217,19 @@ export function computeRunTimeline(events: RunEvent[]): RunTimelineState {
           viaNxs = failureCode.startsWith('nxs_dispatch') || (!failed && stopped !== null);
         }
         if (status === 'active' && own.length > 0) {
-          // While we wait: show the in-flight phases of what is running.
+          // While we wait: show the in-flight phases of what is running. An
+          // approval asked for and not yet followed by the action's record
+          // is a wait on a person (AMEND approval-ux §3.4).
+          const asked = own.filter(e => e.type === 'gate_05_require_approval');
+          const decided = own.filter(e => e.type === 'nxs_action').length;
+          const open = asked.length > decided ? asked[asked.length - 1] : undefined;
           detailLines = [
             ...detailLines,
-            stageLabel === MODEL_STAGE_LABEL
-              ? 'Classifying → Routing → Invoking model…'
-              : 'Passing the action gates…',
+            open
+              ? `Waiting for approval on channel ${str(open.detail?.['channelId']) ?? 'unknown'}: an approver named on it decides`
+              : stageLabel === MODEL_STAGE_LABEL
+                ? 'Classifying → Routing → Invoking model…'
+                : 'Passing the action gates…',
           ];
         }
         break;

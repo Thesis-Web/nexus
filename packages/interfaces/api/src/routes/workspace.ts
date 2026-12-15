@@ -43,6 +43,7 @@ import type {
   PromptTemplate,
   SecureRail,
   ApprovalResponse,
+  ApprovalRequest,
   ElevatedAuthProvider,
   ElevatedAuthChallengeRequest,
   ElevatedAuthVerifyRequest,
@@ -90,6 +91,12 @@ export interface WorkspaceRouteDeps {
   adminSignerRegistry?: AdminSignerRegistry;
   /** Workspace approval bridge [§7.5, blueprint §3.5.3] */
   workspaceApprovalBridge?: WorkspaceApprovalBridge;
+  /**
+   * The signed-in person's approval inbox (AMEND approval-ux §3.3
+   * listPending(approverId = session.principalId); §3.4 "things waiting on
+   * you"): pending, unexpired requests on channels that name them.
+   */
+  pendingApprovalsFor?: (principalId: string) => Promise<ApprovalRequest[]>;
   /** Signature verification function (injected by bootstrap) [§7.4] */
   verifySignature?: (payload: string, signature: string, publicKey: string) => Promise<boolean>;
   /** Elevated auth provider [blueprint §3.9, §7.3] */
@@ -1765,6 +1772,21 @@ export function registerWorkspaceRoutes(app: Express, deps: Partial<WorkspaceRou
   // RunAcl alone never authorizes. Routes through WorkspaceApprovalBridge.
   // [GWS5-AUD-03, GWS6-AUD-01, GWS7-AUD-01] — 7 gate cases (a-g)
   // ═══════════════════════════════════════════════════════════════════════════
+
+  // The principal comes from the workspace JWT only; a caller cannot ask for
+  // another person's inbox.
+  app.get('/workspace/approvals/pending', async (_req: Request, res: Response) => {
+    if (!deps.pendingApprovalsFor) {
+      res.status(501).json({ ok: false, error: 'Approval inbox not configured' });
+      return;
+    }
+    try {
+      const principalId = res.locals['principalId'] as string;
+      res.json({ ok: true, data: await deps.pendingApprovalsFor(principalId) });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: san(err) });
+    }
+  });
 
   app.post('/workspace/runs/:runId/approval', async (req: Request, res: Response) => {
     if (!deps.workspaceApprovalBridge) {

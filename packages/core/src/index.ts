@@ -74,6 +74,8 @@ export {
 export { loadChannelManifest } from './manifest/channels/channel-manifest-loader.js';
 export { provisionApprover } from './approval/provision-approver.js';
 export type { ProvisionApproverDeps } from './approval/provision-approver.js';
+export { pendingApprovalsFor } from './approval/pending-for-approver.js';
+export type { PendingForApproverDeps } from './approval/pending-for-approver.js';
 export { ApprovalChannelFactoryRegistry } from './manifest/channels/channel-factory-registry.js';
 export type { StoreApprovalChannelOptions } from './approval/channels/store-channels.js';
 

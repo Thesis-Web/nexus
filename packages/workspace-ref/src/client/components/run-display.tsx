@@ -27,6 +27,20 @@ interface RunDisplayProps {
   planRejection?: { reason: string; reasonDetail: string } | null;
   /** Chat workspaces this person can send to; named on the planner's refusal card. */
   chatWorkspaces?: readonly string[];
+  /**
+   * The request as this page sent it. The run ledger keeps only the
+   * prompt's digest, so Accept Suggestions re-issues from this (§3.7).
+   */
+  sentRequest?: SentRequest | null;
+  /** The re-issued run's id, with the run it replaces. */
+  onRunReissued?: (newRunId: string, sourceRunId: string) => void;
+}
+
+/** What the person sent, kept by the page for a re-issue. */
+export interface SentRequest {
+  prompt: string;
+  preferredEndpointId: string | null;
+  workspaceSocketId: string | null;
 }
 
 interface ApprovalPrompt {
@@ -42,6 +56,8 @@ export function RunDisplay({
   status,
   planRejection,
   chatWorkspaces = [],
+  sentRequest = null,
+  onRunReissued,
 }: RunDisplayProps) {
   const [approvalStates, setApprovalStates] = useState<
     Record<string, 'pending' | 'approved' | 'denied'>
@@ -62,23 +78,18 @@ export function RunDisplay({
   // SSE bursts (each new event is one append → identity changes once).
   const timeline = useMemo(() => computeRunTimeline(events), [events]);
 
-  // Extract the originating run's prompt + preferredEndpointId from the
-  // `run_opened` event so the PlanCheckbackModal can pass them to the
-  // re-issued `createRun(...)` call. Without these the Zod
-  // FreeTextSchema would reject (prompt.min(1) violated).
+  // The re-issued run is the request the person sent (§3.7). `run_opened`
+  // records only the prompt's digest, so the text comes from the page that
+  // sent it; the model choice falls back to the ledger's record.
   const runOpened = useMemo(() => events.find(e => e.type === 'run_opened'), [events]);
-  const checkbackPrompt = useMemo(() => {
-    const detail = runOpened?.detail;
-    if (!detail || typeof detail !== 'object') return '';
-    const p = (detail as Record<string, unknown>)['prompt'];
-    return typeof p === 'string' ? p : '';
-  }, [runOpened]);
+  const checkbackPrompt = sentRequest?.prompt ?? '';
   const checkbackPreferredEndpointId = useMemo(() => {
+    if (sentRequest) return sentRequest.preferredEndpointId;
     const detail = runOpened?.detail;
     if (!detail || typeof detail !== 'object') return null;
     const v = (detail as Record<string, unknown>)['preferredEndpointId'];
     return typeof v === 'string' && v.length > 0 ? v : null;
-  }, [runOpened]);
+  }, [runOpened, sentRequest]);
 
   if (!runId) {
     return (
@@ -220,15 +231,13 @@ export function RunDisplay({
             payload={timeline.pendingPlannerCheckback}
             prompt={checkbackPrompt}
             preferredEndpointId={checkbackPreferredEndpointId}
+            workspaceSocketId={sentRequest?.workspaceSocketId ?? null}
             onDismiss={() => setPlannerCheckbackDismissed(true)}
-            onAccepted={(_newRunId: string) => {
-              // The re-issued run has its own runId + its own event
-              // stream. Workspace shell observes the new run via SSE
-              // independently; for the originating-run view we just
-              // dismiss the modal (the new run's runId is logged in
-              // the source run's run_cancelled detail for audit
-              // correlation).
+            onAccepted={(newRunId: string) => {
+              // The re-issued run has its own runId and event stream; the
+              // page lists it and opens it so the person sees it.
               setPlannerCheckbackDismissed(true);
+              onRunReissued?.(newRunId, runId);
             }}
           />
         )}
@@ -267,7 +276,10 @@ export function RunDisplay({
           /* Denial card — shown when the timeline detected a failure stage
              that is NOT a planner suggestion case (i.e., governance denial
              at NVG / Approval gates / etc., or any non-planning stage). */
-          failure && <RunDenialCard failure={failure} />
+          failure &&
+          !(failure.stageId === 'planning' && timeline.pendingPlannerCheckback) && (
+            <RunDenialCard failure={failure} />
+          )
         )}
 
         {/* Final response — FinalResponseArtifact display [GWS4-AUD-02].

@@ -78,6 +78,7 @@ export type WorkspaceApiDeps = Partial<
     | 'workspaceFileStore'
     | 'workspaceBlobStore'
     | 'workspaceApprovalBridge'
+    | 'pendingApprovalsFor'
     | 'promptTemplateStore'
     | 'secureRailStore'
     | 'elevatedAuthProvider'

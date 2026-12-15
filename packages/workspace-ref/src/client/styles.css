@@ -1352,3 +1352,120 @@ body {
     animation: none;
   }
 }
+
+/* AMEND approval-ux §3.3/§3.4 — "Waiting on you" in the sidebar. */
+.nx-approval-card--compact {
+  padding: 10px;
+  margin: 4px 6px 8px;
+}
+.nx-approval-card--compact .nx-approval-body {
+  font-size: 12.5px;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.nx-approval-meta {
+  color: var(--nx-text-muted);
+  font-size: 11.5px;
+  margin-top: 4px;
+}
+.nx-approval-error {
+  color: var(--nx-red);
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+
+/* AMEND approval-ux §3.4 — a step waiting on a person at Gate 05. */
+.nx-rundag-node__awaiting {
+  color: var(--nx-amber);
+  font-size: 12.5px;
+  margin: 4px 0 6px;
+}
+
+/* AMEND-nexus-planner-db-lexicon-v0-2-1 §3.7 — the planner's counter-
+   suggestion is a dialog (role="dialog", aria-modal): the run waits on it. */
+.nx-checkback-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+  padding: 24px;
+}
+.nx-checkback-modal {
+  background: var(--nx-surface-raised);
+  border: 2px solid var(--nx-amber-border);
+  border-radius: var(--nx-radius-lg);
+  max-width: 720px;
+  width: 100%;
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 18px 20px;
+  color: var(--nx-text);
+}
+.nx-checkback-modal-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--nx-amber);
+  margin: 0 0 10px;
+}
+.nx-checkback-modal-body {
+  font-size: 13.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.nx-checkback-modal-detail,
+.nx-checkback-modal-note {
+  color: var(--nx-text-muted);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.nx-checkback-modal-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--nx-text-dim);
+  margin: 4px 0;
+}
+.nx-checkback-modal-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.nx-checkback-modal-table th,
+.nx-checkback-modal-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--nx-border-subtle);
+  vertical-align: top;
+}
+.nx-checkback-modal-table td:first-child {
+  font-family: var(--nx-font-mono);
+  white-space: nowrap;
+}
+.nx-checkback-modal-table td code {
+  font-family: var(--nx-font-mono);
+  overflow-wrap: anywhere;
+}
+.nx-checkback-modal-summary {
+  margin: 0;
+}
+.nx-checkback-modal-error {
+  color: var(--nx-red);
+  background: var(--nx-red-dim);
+  border: 1px solid var(--nx-red-border);
+  border-radius: var(--nx-radius);
+  padding: 8px 10px;
+  margin-top: 10px;
+  font-size: 12.5px;
+}
+.nx-checkback-modal-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 14px;
+}

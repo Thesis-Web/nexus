@@ -114,6 +114,13 @@ function RunDagNodeCard({ node, runStartedAt, isLast }: RunDagNodeCardProps) {
 
         <div className="nx-rundag-node__summary">{node.taskSummary}</div>
 
+        {node.awaitingApprovalOn !== null && (
+          <div className="nx-rundag-node__awaiting" data-testid={`rundag-awaiting-${node.nodeId}`}>
+            Waiting for approval on channel {node.awaitingApprovalOn}: an approver named on it
+            decides
+          </div>
+        )}
+
         <dl className="nx-rundag-node__meta">
           <div className="nx-rundag-node__meta-row">
             <dt>Agent</dt>
