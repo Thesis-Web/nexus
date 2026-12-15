@@ -42,6 +42,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
+import { stopProcessGroup } from '../support/process-group.js';
 import type { UserLadderRole } from '../../scripts/seeds/user-ladder-seeds.js';
 
 export interface RunPostBody {
@@ -253,10 +254,13 @@ export async function bootHarness(opts?: {
     // tmpCwd (which is what gives each isolated-mode suite separate
     // keys/config/fixtures via the symlinks above + isolated sqlite +
     // ledger via the env overrides above).
+    // detached: the server tree (pnpm → tsx → node) leads its own process
+    // group, so shutdown() can stop all of it (tests/support/process-group).
     child = spawn('pnpm', ['--dir', repoRoot, 'nexus', 'serve', '--port', String(port)], {
       cwd: tmpCwd,
       env,
       stdio: opts?.verbose ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+      detached: true,
     });
 
     baseUrl = `http://127.0.0.1:${port}`;
@@ -310,29 +314,15 @@ export async function bootHarness(opts?: {
     if (child === null) {
       return;
     }
-    // Isolated mode: tear down this suite's subprocess + tmpdir.
+    // Isolated mode: stop this suite's whole server tree, then its tmpdir.
+    // Stopping only the pnpm process left tsx and node running.
     const childRef = child;
     const tmpCwdRef = tmpCwd;
-    return new Promise(resolve => {
-      const onExit = (): void => {
-        // Best-effort tmpdir cleanup; ignore errors.
-        if (tmpCwdRef !== null) {
-          void fs.rm(tmpCwdRef, { recursive: true, force: true }).then(() => resolve());
-        } else {
-          resolve();
-        }
-      };
-      if (childRef.killed || childRef.exitCode !== null) {
-        onExit();
-        return;
-      }
-      childRef.once('exit', onExit);
-      childRef.kill('SIGTERM');
-      // Belt-and-suspenders: SIGKILL after 5s if SIGTERM didn't take.
-      setTimeout(() => {
-        if (!childRef.killed && childRef.exitCode === null) childRef.kill('SIGKILL');
-      }, 5000);
-    });
+    await stopProcessGroup(childRef);
+    if (tmpCwdRef !== null) {
+      // Best-effort tmpdir cleanup; ignore errors.
+      await fs.rm(tmpCwdRef, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 
   return {
