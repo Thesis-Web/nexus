@@ -840,13 +840,15 @@ Two distinct surfaces sharing one component (and one governance regime):
   delegation envelopes.
 - **Lexicon mutations specifically require two distinct admin
   signatures** (double-admin pattern).
-- **Granting `nexus-admin` makes the keypair**
-  (AMEND-nexus-admin-people-access-v0-1-0 Law E): until 2026-12-14 only
-  dev-admin had one, so a second admin could sign nothing and the
-  double-admin pattern had no second signer. **Open defect, not
-  ratified:** this lets one admin add a key to the registered-admin set
-  alone, around the signing council's two-signature `add_admin_key` /
-  `remove_admin_key` operation. See the amendment §8.
+- **An admin's signing key is registered only by the signing council**
+  (AMEND-nexus-admin-people-access-v0-1-0 Law E, corrected 2026-12-14):
+  granting `nexus-admin` makes the private half and opens an
+  `add_admin_key` council request; the key verifies nothing until two
+  distinct registered admins have signed. Taking the role away opens
+  `remove_admin_key`, which also destroys the private half. The first
+  admin key is the operator's host bootstrap (F4.1). Open for the
+  owner's ruling: the Signing Keys panel still lets one admin upload or
+  delete an admin-signing key (amendment §8).
 
 ---
 
