@@ -111,7 +111,10 @@ const mockElevatedAuth: ElevatedAuthProvider = {
 
 // ─── App fixture ───────────────────────────────────────────────────────────
 
-function buildApp(includeElevatedAuth: boolean): {
+function buildApp(
+  includeElevatedAuth: boolean,
+  overrides: Partial<Parameters<typeof registerAdminSetupRoutes>[1]> = {}
+): {
   app: express.Express;
   start: () => Promise<{ port: number; server: Server }>;
 } {
@@ -139,6 +142,7 @@ function buildApp(includeElevatedAuth: boolean): {
       },
     ],
     channelRecords: [],
+    ...overrides,
     endpoints: [
       {
         endpointId: 'local-ollama' as NonEmpty,
@@ -356,5 +360,74 @@ describe('admin-setup without elevatedAuthProvider', () => {
     expect(res.status).toBe(403);
     const body = (await res.json()) as { error: string };
     expect(body.error).toMatch(/elevated session validator/i);
+  });
+});
+
+// AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 Q5, §3.1, §4: a channel
+// with no approvers is disabled, and the Channels panel shows who approves.
+describe('admin-setup approval channels surface', () => {
+  let server: Server;
+  let port: number;
+  beforeAll(async () => {
+    const r = await buildApp(true, {
+      channelRecords: [
+        { channelId: 'cli', channelType: 'cli', configuration: {}, approverIds: [] },
+        {
+          channelId: 'dashboard',
+          channelType: 'dashboard',
+          configuration: {},
+          approverIds: ['00000000-0000-4000-a000-00000000005c'],
+        },
+      ] as never,
+    }).start();
+    port = r.port;
+    server = r.server;
+  });
+  afterAll(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+
+  async function channelsSurface(): Promise<{
+    state: string;
+    blockers: string[];
+    currentConfiguredValue: {
+      entries: Array<{ channelId: string; enabled: boolean; approverIds: string[] }>;
+    };
+  }> {
+    const res = await fetch(
+      `http://127.0.0.1:${port}/workspace/admin/setup/surfaces/channels_approval`,
+      {
+        headers: {
+          'X-Test-Identity': JSON.stringify({
+            kind: 'admin',
+            principalId: ADMIN_PRINCIPAL_ID,
+            actorId: '33333333-3333-3333-3333-333333333333',
+          }),
+          'X-Elevated-Session': VALID_ELEVATED_SESSION_ID,
+        },
+      }
+    );
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { data: never }).data;
+  }
+
+  it('carries each channel’s approvers to the panel', async () => {
+    const s = await channelsSurface();
+    const byId = Object.fromEntries(s.currentConfiguredValue.entries.map(e => [e.channelId, e]));
+    expect(byId['cli']!.approverIds).toEqual([]);
+    expect(byId['dashboard']!.approverIds).toEqual(['00000000-0000-4000-a000-00000000005c']);
+  });
+
+  it('a channel with no approvers is shown disabled; one with approvers enabled', async () => {
+    const s = await channelsSurface();
+    const byId = Object.fromEntries(s.currentConfiguredValue.entries.map(e => [e.channelId, e]));
+    expect(byId['cli']!.enabled).toBe(false);
+    expect(byId['dashboard']!.enabled).toBe(true);
+  });
+
+  it('the surface is partial, with a blocker naming the disabled channel', async () => {
+    const s = await channelsSurface();
+    expect(s.state).toBe('partial');
+    expect(s.blockers.join(' ')).toMatch(/cli.*no approvers/);
   });
 });

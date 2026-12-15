@@ -109,6 +109,17 @@ export function ChannelSetupPanel({ data, elevatedSessionId, onCatalogReload, ca
   const [editApproverIds, setEditApproverIds] = useState<string[] | null>(null);
   const principals = catalog?.principals ?? [];
   const nameOf = (id: string) => principals.find(p => p.principalId === id)?.displayName ?? id;
+  // An approver is a person: a principal with exactly one human actor, the
+  // actor that holds the approver key (spec §20.3). Naming anyone else is
+  // refused by provisioning, so they are not offered.
+  const people = principals.filter(
+    p =>
+      (catalog?.allActors ?? []).filter(
+        a =>
+          a.principalId === p.principalId &&
+          (a.actorClass === 'HUMAN' || a.actorClass === 'HUMAN_WITH_COPILOT')
+      ).length === 1
+  );
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const canWrite = !!elevatedSessionId;
@@ -231,49 +242,54 @@ export function ChannelSetupPanel({ data, elevatedSessionId, onCatalogReload, ca
           secretFields={surface.secretFields}
         />
         {selected ? (
-          <div className="nx-admin-channel-approvers">
-            <h4>Approvers</h4>
+          <fieldset className="nx-admin-channel-approvers">
+            <legend>Approvers</legend>
             {(selected.approverIds ?? []).length === 0 ? (
               <p className="nx-admin-panel__warning" data-testid="channel-approvers-empty">
                 This channel is disabled because no approvers are configured. Approval-required
                 actions routed here are refused until an approver is named.
               </p>
             ) : (
-              <ul data-testid="channel-approvers">
+              <ul className="nx-admin-channel-approvers__list" data-testid="channel-approvers">
                 {(selected.approverIds ?? []).map(id => (
                   <li key={id}>{nameOf(id)}</li>
                 ))}
               </ul>
             )}
             {canWrite ? (
-              <div className="nx-admin-channel-approvers__edit">
-                {principals.map(p => {
-                  const current = editApproverIds ?? [...(selected.approverIds ?? [])];
-                  return (
-                    <label key={p.principalId}>
-                      <input
-                        type="checkbox"
-                        data-testid={`edit-approver-${p.principalId}`}
-                        checked={current.includes(p.principalId)}
-                        onChange={() => setEditApproverIds(toggled(current, p.principalId))}
-                      />{' '}
-                      {p.displayName}
-                    </label>
-                  );
-                })}
-                <button
-                  type="button"
-                  data-testid="save-approvers"
-                  disabled={busy || editApproverIds === null || editApproverIds.length === 0}
-                  onClick={() =>
-                    editApproverIds && void handleSaveApprovers(selected, editApproverIds)
-                  }
-                >
-                  Save approvers
-                </button>
-              </div>
+              <>
+                <div className="nx-admin-endpoint-form__chips nx-admin-channel-approvers__edit">
+                  {people.map(p => {
+                    const current = editApproverIds ?? [...(selected.approverIds ?? [])];
+                    return (
+                      <label key={p.principalId} className="nx-admin-endpoint-form__chip">
+                        <input
+                          type="checkbox"
+                          data-testid={`edit-approver-${p.principalId}`}
+                          checked={current.includes(p.principalId)}
+                          onChange={() => setEditApproverIds(toggled(current, p.principalId))}
+                        />
+                        {p.displayName}
+                      </label>
+                    );
+                  })}
+                </div>
+                <div className="nx-admin-panel__actions">
+                  <button
+                    type="button"
+                    className="nx-admin-btn nx-admin-btn--primary"
+                    data-testid="save-approvers"
+                    disabled={busy || editApproverIds === null || editApproverIds.length === 0}
+                    onClick={() =>
+                      editApproverIds && void handleSaveApprovers(selected, editApproverIds)
+                    }
+                  >
+                    Save approvers
+                  </button>
+                </div>
+              </>
             ) : null}
-          </div>
+          </fieldset>
         ) : null}
         {isCliChannel ? (
           <div className="nx-admin-channel-cli" data-testid="cli-channel-instructions">
@@ -356,19 +372,21 @@ nexus deny    <approvalId> --approver-id <id>`}
               onChange={e => setAddConfigJson(e.target.value)}
             />
           </label>
-          <fieldset>
+          <fieldset className="nx-admin-channel-approvers">
             <legend>Approvers (at least one)</legend>
-            {principals.map(p => (
-              <label key={p.principalId}>
-                <input
-                  type="checkbox"
-                  data-testid={`add-approver-${p.principalId}`}
-                  checked={addApproverIds.includes(p.principalId)}
-                  onChange={() => setAddApproverIds(toggled(addApproverIds, p.principalId))}
-                />{' '}
-                {p.displayName}
-              </label>
-            ))}
+            <div className="nx-admin-endpoint-form__chips">
+              {people.map(p => (
+                <label key={p.principalId} className="nx-admin-endpoint-form__chip">
+                  <input
+                    type="checkbox"
+                    data-testid={`add-approver-${p.principalId}`}
+                    checked={addApproverIds.includes(p.principalId)}
+                    onChange={() => setAddApproverIds(toggled(addApproverIds, p.principalId))}
+                  />
+                  {p.displayName}
+                </label>
+              ))}
+            </div>
           </fieldset>
           <p className="nx-admin-panel__hint">
             Secret references use <code>file:KEY_NAME</code> or <code>env:KEY_NAME</code>. Keys are

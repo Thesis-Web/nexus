@@ -1446,3 +1446,25 @@
 .nx-ledger-verify-errors code {
   color: #f0a0a0;
 }
+
+/* AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §4 — channel approvers:
+   same frame as the mode fieldsets; one chip per person. */
+.nx-admin-channel-approvers {
+  border: 1px solid #2a2a2a;
+  border-radius: 4px;
+  padding: 8px 14px 4px;
+  margin: 12px 0;
+  background: #181818;
+}
+.nx-admin-channel-approvers legend {
+  font-size: 11px;
+  color: #888;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  padding: 0 4px;
+}
+.nx-admin-channel-approvers__list {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+  color: #d8d8d8;
+}

@@ -95,10 +95,25 @@ describe('ChannelSetupPanel', () => {
 // it names no approvers (§2.1, Q5).
 const OWNER = '00000000-0000-4000-a000-000000000001';
 const OPS = '00000000-0000-4000-a000-000000000005';
+const AGENT_SVC = '00000000-0000-4000-a000-000000000003';
+const TWO_HUMANS = '00000000-0000-4000-a000-000000000007';
+// An approver is a person: a principal with exactly one human actor, the
+// actor that holds the approver key (spec §20.3; provisioning refuses any
+// other principal).
 const CATALOG = {
   principals: [
     { principalId: OWNER, displayName: 'Dev Admin', email: 'a@x.test' },
     { principalId: OPS, displayName: 'Ops Lead', email: 'o@x.test' },
+    { principalId: AGENT_SVC, displayName: 'nexus-default-agent-svc', email: 's@x.test' },
+    { principalId: TWO_HUMANS, displayName: 'Shared Desk', email: 'd@x.test' },
+  ],
+  allActors: [
+    { actorId: 'a-owner', actorClass: 'HUMAN', principalId: OWNER },
+    { actorId: 'a-ops', actorClass: 'HUMAN_WITH_COPILOT', principalId: OPS },
+    { actorId: 'a-ops-agent', actorClass: 'SUPERVISED_AGENT', principalId: OPS },
+    { actorId: 'a-svc', actorClass: 'SUPERVISED_AGENT', principalId: AGENT_SVC },
+    { actorId: 'a-d1', actorClass: 'HUMAN', principalId: TWO_HUMANS },
+    { actorId: 'a-d2', actorClass: 'HUMAN', principalId: TWO_HUMANS },
   ],
 } as unknown as AdminCatalog;
 
@@ -107,7 +122,13 @@ function surfaceWith(approverIds: string[]): DashboardSurfaceStatus {
     ...REAL_SURFACE,
     currentConfiguredValue: {
       entries: [
-        { channelId: 'cli', channelType: 'cli', configuration: {}, approverIds, enabled: true },
+        {
+          channelId: 'cli',
+          channelType: 'cli',
+          configuration: {},
+          approverIds,
+          enabled: approverIds.length > 0,
+        },
       ],
     },
   };
@@ -144,6 +165,33 @@ describe('ChannelSetupPanel — approvers (approval-ux AMEND §4)', () => {
       channelId: 'inbox',
       approverIds: [OPS],
     });
+  });
+
+  it('offers only people (one human actor) as approvers, never agents', () => {
+    render(<ChannelSetupPanel data={surfaceWith([])} catalog={CATALOG} elevatedSessionId="es-1" />);
+    expect(screen.getByTestId(`edit-approver-${OWNER}`)).toBeTruthy();
+    expect(screen.getByTestId(`edit-approver-${OPS}`)).toBeTruthy();
+    expect(screen.queryByTestId(`edit-approver-${AGENT_SVC}`)).toBeNull();
+    expect(screen.queryByTestId(`edit-approver-${TWO_HUMANS}`)).toBeNull();
+    fireEvent.click(screen.getByText('+ Add channel'));
+    expect(screen.getByTestId(`add-approver-${OPS}`)).toBeTruthy();
+    expect(screen.queryByTestId(`add-approver-${AGENT_SVC}`)).toBeNull();
+  });
+
+  it('each approver box is labelled by its own person', () => {
+    render(
+      <ChannelSetupPanel data={surfaceWith([OPS])} catalog={CATALOG} elevatedSessionId="es-1" />
+    );
+    const box = screen.getByLabelText('Ops Lead') as HTMLInputElement;
+    expect(box.getAttribute('data-testid')).toBe(`edit-approver-${OPS}`);
+    expect(box.checked).toBe(true);
+    expect((screen.getByLabelText('Dev Admin') as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('a channel without approvers reads disabled in the table', () => {
+    render(<ChannelSetupPanel data={surfaceWith([])} catalog={CATALOG} />);
+    expect(screen.getByText('✗ disabled')).toBeTruthy();
+    expect(screen.queryByText('✓ enabled')).toBeNull();
   });
 
   it('saves the approvers of the selected channel', async () => {

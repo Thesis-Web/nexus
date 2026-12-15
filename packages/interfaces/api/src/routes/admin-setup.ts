@@ -421,6 +421,11 @@ function composeChannelsSurface(deps: AdminSetupRouteDeps): DashboardSurfaceStat
   const evidence: DashboardEvidenceEntry[] = [
     fileEvidence('Manifest file', 'config/channels/channels.v1.yaml'),
   ];
+  // Approval-ux AMEND Q5 / §3.1: a channel that names no approvers is
+  // disabled; approval-required actions routed to it are refused.
+  const approversOf = (r: ChannelManifestRecord): readonly string[] =>
+    Array.isArray(r.approverIds) ? r.approverIds : [];
+  const disabled = records.filter(r => approversOf(r).length === 0);
   if (records.length === 0) {
     blockers.push('Bootstrap not loaded or zero enabled approval channels');
   } else {
@@ -430,7 +435,13 @@ function composeChannelsSurface(deps: AdminSetupRouteDeps): DashboardSurfaceStat
       status: 'configured',
     });
   }
-  const state: DashboardReadinessState = records.length === 0 ? 'missing' : 'configured';
+  for (const r of disabled) {
+    blockers.push(
+      `Channel ${r.channelId} has no approvers: it is disabled, and approval-required actions routed to it are refused`
+    );
+  }
+  const state: DashboardReadinessState =
+    records.length === 0 ? 'missing' : disabled.length > 0 ? 'partial' : 'configured';
   return {
     surfaceId: 'channels_approval',
     title: 'Approval Channels',
@@ -444,7 +455,8 @@ function composeChannelsSurface(deps: AdminSetupRouteDeps): DashboardSurfaceStat
       entries: records.map(r => ({
         channelId: r.channelId,
         channelType: r.channelType,
-        enabled: true, // HOLE-C01 partial visibility
+        enabled: approversOf(r).length > 0,
+        approverIds: [...approversOf(r)],
       })),
     },
     secretFields: [],
