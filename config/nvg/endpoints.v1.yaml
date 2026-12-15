@@ -1,7 +1,7 @@
 manifestVersion: '1.0'
 issuer: nexus-dev
-issuedAt: '2026-05-25T17:33:34.917Z'
-signature: a8x1ovcSIzbKlgd3sa-rw_eAintjrODBVgpnhOn0t_jpWAfuo2AGsrTse8W6f_n9i5QbwMP17LlKZwc42fXpBA
+issuedAt: '2026-12-15T04:14:50.837Z'
+signature: e34WqzuzEFXlKBSDCW9t_F_euN7eUbOFrWNCrrkiiHXYBIScu2ddmcpI5UKptRD9vMSZxitXUWxUJM36MgXYBA
 body:
   endpoints:
     - endpointId: local-ollama
@@ -35,7 +35,7 @@ body:
         secretRef: file:OPENAI_API_KEY
         headerName: Authorization
         prefix: 'Bearer '
-      enabled: true
+      enabled: false
     - endpointId: ollama-blackmac
       url: http://192.168.1.59:11434/api/chat
       adapterId: ollama-chat-v1
