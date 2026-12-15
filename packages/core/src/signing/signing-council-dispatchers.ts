@@ -159,7 +159,8 @@ export function buildModeUnlockDispatcher(
  *   keys/admins/<principalId>.public.json. Idempotent IF the same
  *   publicKey is presented (overwrite); throws if a different key is
  *   already present for that principal (a key-rotation must dereg + reg).
- * - remove_admin_key: removes keys/admins/<principalId>.public.json.
+ * - remove_admin_key: removes keys/admins/<principalId>.public.json and
+ *   destroys keys/admins/<principalId>.keypair.json (the private half).
  *
  * Bootstrap chicken-and-egg: the FIRST admin key must already exist on
  * disk (typically the dev keypair shipped in keys/admins/dev.public.json
@@ -175,6 +176,15 @@ export interface SigningCouncilChangePayload {
 export interface SigningCouncilChangeDispatcherDeps {
   readonly keyDirectory: string;
   readonly clock?: () => string;
+  /**
+   * Whether the principal holds the admin role now, when the key is
+   * applied. A request to register a key can outlive the role it was
+   * opened for (the role is granted, the request waits for its second
+   * signature, the role is taken away). With this wired, such a request
+   * registers nothing. Composition roots that have an actor registry
+   * MUST wire it.
+   */
+  readonly holdsAdminRole?: (principalId: NonEmpty) => Promise<boolean>;
 }
 
 export function buildSigningCouncilChangeDispatcher(
@@ -198,6 +208,13 @@ export function buildSigningCouncilChangeDispatcher(
     if (payload.action === 'add_admin_key') {
       if (!payload.publicKey || typeof payload.publicKey !== 'string') {
         throw new Error('SIGNING_COUNCIL_CHANGE_MISSING_PUBLIC_KEY');
+      }
+      if (deps.holdsAdminRole && !(await deps.holdsAdminRole(principalId))) {
+        throw new Error(
+          'SIGNING_COUNCIL_CHANGE_NOT_AN_ADMIN: ' +
+            principalId +
+            ' does not hold the admin role; no key is registered'
+        );
       }
       let prior: string | null = null;
       try {
@@ -230,6 +247,17 @@ export function buildSigningCouncilChangeDispatcher(
             principalId +
             ' has no registered public key to remove'
         );
+      }
+      // A removed admin key must sign nothing again: destroy the private
+      // half with the registration. Verification of what it already
+      // signed needs only the public key, which the evidence carries.
+      // Registering the principal again makes a new keypair, as the
+      // rotation rule above requires.
+      const keypairPath = path.join(deps.keyDirectory, 'admins', `${principalId}.keypair.json`);
+      try {
+        await fs.unlink(keypairPath);
+      } catch (err) {
+        if ((err as { code?: string }).code !== 'ENOENT') throw err;
       }
     }
   };

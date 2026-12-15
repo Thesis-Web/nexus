@@ -264,6 +264,60 @@ describe('buildSigningCouncilChangeDispatcher (F4.1 admin signing key federation
     await expect(fs.stat(target)).rejects.toThrow();
   });
 
+  it('remove_admin_key destroys the private half too: a removed admin key signs nothing again', async () => {
+    const dispatcher = buildSigningCouncilChangeDispatcher({ keyDirectory: keyDir });
+    const publicFile = path.join(keyDir, 'admins', 'admin-c.public.json');
+    const keypairFile = path.join(keyDir, 'admins', 'admin-c.keypair.json');
+    await fs.writeFile(publicFile, JSON.stringify({ principalId: 'admin-c', publicKey: 'PUBC' }));
+    await fs.writeFile(keypairFile, JSON.stringify({ publicKey: 'PUBC', privateKey: 'PRIVC' }));
+    await dispatcher(
+      makeRequest({
+        operation: 'signing_council_change',
+        payload: { action: 'remove_admin_key', principalId: 'admin-c' },
+      })
+    );
+    await expect(fs.stat(publicFile)).rejects.toThrow();
+    await expect(fs.stat(keypairFile)).rejects.toThrow();
+  });
+
+  it('add_admin_key refuses a principal who does not hold the admin role when the key is applied', async () => {
+    const dispatcher = buildSigningCouncilChangeDispatcher({
+      keyDirectory: keyDir,
+      holdsAdminRole: async () => false,
+    });
+    await expect(
+      dispatcher(
+        makeRequest({
+          operation: 'signing_council_change',
+          payload: { action: 'add_admin_key', principalId: 'admin-c', publicKey: 'PUBC' },
+        })
+      )
+    ).rejects.toThrow('SIGNING_COUNCIL_CHANGE_NOT_AN_ADMIN');
+    await expect(fs.stat(path.join(keyDir, 'admins', 'admin-c.public.json'))).rejects.toThrow();
+  });
+
+  it('add_admin_key registers the key of a principal who holds the admin role', async () => {
+    const asked: string[] = [];
+    const dispatcher = buildSigningCouncilChangeDispatcher({
+      keyDirectory: keyDir,
+      holdsAdminRole: async principalId => {
+        asked.push(principalId);
+        return true;
+      },
+    });
+    await dispatcher(
+      makeRequest({
+        operation: 'signing_council_change',
+        payload: { action: 'add_admin_key', principalId: 'admin-c', publicKey: 'PUBC' },
+      })
+    );
+    expect(asked).toEqual(['admin-c']);
+    const raw = JSON.parse(
+      await fs.readFile(path.join(keyDir, 'admins', 'admin-c.public.json'), 'utf-8')
+    ) as { publicKey: string };
+    expect(raw.publicKey).toBe('PUBC');
+  });
+
   it('remove_admin_key throws when principal has no registered key', async () => {
     const dispatcher = buildSigningCouncilChangeDispatcher({ keyDirectory: keyDir });
     await expect(

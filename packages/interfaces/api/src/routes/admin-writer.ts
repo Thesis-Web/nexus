@@ -60,6 +60,11 @@ import { z } from 'zod';
 import { san } from './shared.js';
 import { checkAdminAuth } from './admin-auth.js';
 import {
+  reportAdminKeyRemoval,
+  requestAdminKeyRegistration,
+  type AdminSigningKeyReport,
+} from './admin-key-council.js';
+import {
   withAdminMutation,
   type AdminMutationHandlerOutcome,
   type AdminMutationNonceStorePort,
@@ -1144,13 +1149,27 @@ export interface AdminWriterRouteDeps {
   readonly actorCredentialIssuer?: ActorCredentialIssuer;
   /**
    * AMEND-nexus-admin-people-access Law E — makes sure an admin
-   * principal's server-side signing keypair exists (outline §S).
-   * Composition root: core's `ensureAdminSigningKeypair` bound to the
-   * key directory. Without it the admin role cannot be granted.
+   * principal's server-side signing keypair exists (outline §S) and
+   * says whether its public half is registered. It never registers:
+   * composition root binds core's `ensureAdminSigningKeypair` in
+   * `await_council` mode. Without it the admin role cannot be granted.
    */
-  readonly ensureAdminSigningKeypair?: (
-    principalId: string
-  ) => Promise<{ readonly created: boolean; readonly publicKey: string }>;
+  readonly ensureAdminSigningKeypair?: (principalId: string) => Promise<{
+    readonly created: boolean;
+    readonly publicKey: string;
+    readonly registered: boolean;
+  }>;
+  /**
+   * Whether `principalId`'s admin signing key is in the registered-admin
+   * set (`keys/admins/<id>.public.json`). Read when the admin role is
+   * taken away, to ask the council to remove the key (Law E).
+   */
+  readonly isAdminSigningKeyRegistered?: (principalId: string) => Promise<boolean>;
+  /**
+   * Destroys a principal's admin signing keypair when, and only when, it
+   * was never registered (Law E). Returns whether one was destroyed.
+   */
+  readonly discardUnregisteredAdminKeypair?: (principalId: string) => Promise<boolean>;
   readonly modeConfigPath?: string;
   /**
    * Mode signer for AMEND §3.6. Production: composition root wraps
@@ -1834,9 +1853,20 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
           // sign-in keys go with it: a refused removal changes nothing.
           await deps.actorRegistry.delete(actorId as Uuid);
           await deps.actorCredentialIssuer?.revokeAllForActor(actorId as Uuid);
+          // Law E: an admin who is gone leaves a registered key behind.
+          // Only the council removes it.
+          const adminSigningKey =
+            isPerson(existing) && (existing.roles ?? []).includes(ADMIN_ROLE)
+              ? await reportAdminKeyRemoval(deps, ctx.opener, existing.principalId)
+              : undefined;
           return {
             kind: 'ok',
-            result: { actorId, deleted: true, requiresRestart: false },
+            result: {
+              actorId,
+              deleted: true,
+              ...(adminSigningKey ? { adminSigningKey } : {}),
+              requiresRestart: false,
+            },
           };
         } catch (err) {
           return failureFromError(err);
@@ -1887,10 +1917,14 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
           if (await refusesAsLastAdmin(deps.actorRegistry, { kind: 'set_roles', actorId, roles })) {
             return LAST_ADMIN_REFUSAL;
           }
-          // Law E: an admin who cannot sign a mutation is not an admin.
-          // The keypair is ensured before the role is written, so a
-          // failure here leaves the person as they were.
-          let adminSigningKey: { created: boolean; fingerprint: string } | undefined;
+          // Law E (corrected 2026-12-14): the registered-admin set changes
+          // only through the signing council. Granting the role makes the
+          // person's private half and asks the council to register the
+          // key; the person can sign nothing until two registered admins
+          // have signed that request. Both steps come before the role is
+          // written, so a failure leaves the person as they were.
+          const hadAdminRole = (existing.roles ?? []).includes(ADMIN_ROLE);
+          let adminSigningKey: AdminSigningKeyReport | undefined;
           if (roles.includes(ADMIN_ROLE)) {
             if (!deps.ensureAdminSigningKeypair) {
               return {
@@ -1899,16 +1933,37 @@ export function registerAdminWriterRoutes(app: Express, deps: AdminWriterRouteDe
                 statusCode: 501,
               };
             }
+            if (!deps.signingCouncil) {
+              return {
+                kind: 'failed',
+                reason:
+                  'The signing council is not configured; an admin key cannot be registered, so the admin role cannot be granted',
+                statusCode: 501,
+              };
+            }
             const status = await deps.ensureAdminSigningKeypair(existing.principalId);
+            const councilRequestId = status.registered
+              ? undefined
+              : await requestAdminKeyRegistration(
+                  deps.signingCouncil,
+                  ctx.opener,
+                  existing.principalId,
+                  status.publicKey
+                );
             adminSigningKey = {
               created: status.created,
               fingerprint: fingerprintForPublicKey(status.publicKey),
+              registered: status.registered,
+              ...(councilRequestId !== undefined ? { councilRequestId } : {}),
             };
           }
           await deps.actorRegistry.update(actorId as Uuid, {
             ...existing,
             roles: roles as NonEmpty[],
           });
+          if (hadAdminRole && !roles.includes(ADMIN_ROLE)) {
+            adminSigningKey = await reportAdminKeyRemoval(deps, ctx.opener, existing.principalId);
+          }
           return {
             kind: 'ok',
             result: {

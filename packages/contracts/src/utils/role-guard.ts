@@ -78,6 +78,18 @@ function isEnabledAdmin(actor: AdminHolder): boolean {
 }
 
 /**
+ * True when an enabled actor of `principalId` holds the admin role. Read
+ * by the signing council when it applies a key registration: a key is
+ * registered only for someone who is an admin at that moment.
+ */
+export function principalHoldsAdminRole(
+  actors: readonly (AdminHolder & { readonly principalId: string })[],
+  principalId: string
+): boolean {
+  return actors.some(actor => actor.principalId === principalId && isEnabledAdmin(actor));
+}
+
+/**
  * Last-admin guard: true when applying `change` would leave no enabled
  * actor holding the admin role, i.e. nobody able to open the dashboard.
  * The legacy alias `admin` counts as holding it, as the admin gate does.

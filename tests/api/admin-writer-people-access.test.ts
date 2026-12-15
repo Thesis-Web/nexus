@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { Server } from 'node:http';
-import type { Actor, NonEmpty, Uuid } from '@nexus/contracts';
+import type { Actor, NonEmpty, SigningCouncilPort, SigningRequest, Uuid } from '@nexus/contracts';
 import { ApiKeyAuthProvider } from '../../packages/identity-ref/src/auth/api-key.js';
 import {
   ISSUED_KEY_PREFIX,
@@ -55,14 +55,53 @@ interface Harness {
   readonly authProvider: ApiKeyAuthProvider;
   readonly credentialStore: ReturnType<typeof createInMemoryCredentialStore>;
   readonly keypairsEnsuredFor: string[];
+  /** Principals whose unregistered private half the routes discarded. */
+  readonly keypairsDiscardedFor: string[];
+  /** Requests the routes opened with the signing council, in order. */
+  readonly councilOpened: Array<{ operation: string; openedBy: string; payload: unknown }>;
 }
 
 async function startHarness(
-  options: { withIssuer?: boolean; withKeypairPort?: boolean } = {}
+  options: {
+    withIssuer?: boolean;
+    withKeypairPort?: boolean;
+    withCouncil?: boolean;
+    /** Principals whose admin signing key is already registered. */
+    registeredKeys?: readonly string[];
+  } = {}
 ): Promise<Harness> {
+  const registered = new Set(options.registeredKeys ?? []);
+  const councilOpened: Harness['councilOpened'] = [];
+  const councilRequests: SigningRequest[] = [];
+  const council: Pick<SigningCouncilPort, 'open' | 'list'> = {
+    open: async input => {
+      councilOpened.push({
+        operation: input.operation,
+        openedBy: input.openedBy,
+        payload: input.payload,
+      });
+      const request = {
+        requestId: `council-request-${councilRequests.length + 1}`,
+        operation: input.operation,
+        payload: input.payload,
+        openedBy: input.openedBy,
+        signatures: [],
+        status: 'pending',
+      } as unknown as SigningRequest;
+      councilRequests.push(request);
+      return request;
+    },
+    list: async filter =>
+      councilRequests.filter(
+        r =>
+          (filter?.status === undefined || r.status === filter.status) &&
+          (filter?.operation === undefined || r.operation === filter.operation)
+      ),
+  };
   const credentialStore = createInMemoryCredentialStore();
   const authProvider = new ApiKeyAuthProvider(credentialStore);
   const keypairsEnsuredFor: string[] = [];
+  const keypairsDiscardedFor: string[] = [];
   const app = buildApp({
     extraDeps: {
       ...(options.withIssuer !== false
@@ -73,9 +112,21 @@ async function startHarness(
             ensureAdminSigningKeypair: async (principalId: string) => {
               const created = !keypairsEnsuredFor.includes(principalId);
               keypairsEnsuredFor.push(principalId);
-              return { created, publicKey: 'fixture-public-key' };
+              return {
+                created,
+                publicKey: 'fixture-public-key',
+                registered: registered.has(principalId),
+              };
+            },
+            isAdminSigningKeyRegistered: async (principalId: string) => registered.has(principalId),
+            discardUnregisteredAdminKeypair: async (principalId: string) => {
+              keypairsDiscardedFor.push(principalId);
+              return true;
             },
           }
+        : {}),
+      ...(options.withCouncil !== false
+        ? { signingCouncil: council as unknown as SigningCouncilPort }
         : {}),
     },
   });
@@ -107,6 +158,8 @@ async function startHarness(
     authProvider,
     credentialStore,
     keypairsEnsuredFor,
+    keypairsDiscardedFor,
+    councilOpened,
   };
 }
 
@@ -216,28 +269,66 @@ describe('People & Access — roles (Law D)', () => {
   });
 });
 
-describe('People & Access — making an admin makes the admin whole (Law E)', () => {
+describe('People & Access — an admin key is registered only by the council (Law E)', () => {
   let h: Harness;
   afterEach(() => {
     h.server.close();
   });
 
-  it("ensures the signing keypair of the person's own principal", async () => {
+  it('granting the admin role makes the private half and asks the council to register the key', async () => {
     h = await startHarness();
     const res = await call(h, 'PUT', rolesPath(USER_AID), {
       roles: ['workspace-user', 'nexus-admin'],
     });
     expect(res.status).toBe(200);
     expect(h.keypairsEnsuredFor).toEqual([USER_PID]);
-    expect(res.body.data).toMatchObject({ adminSigningKey: { created: true } });
+    expect(h.councilOpened).toEqual([
+      {
+        operation: 'signing_council_change',
+        openedBy: ADMIN_PID,
+        payload: {
+          action: 'add_admin_key',
+          principalId: USER_PID,
+          publicKey: 'fixture-public-key',
+        },
+      },
+    ]);
+    expect(res.body.data).toMatchObject({
+      adminSigningKey: { created: true, registered: false, councilRequestId: 'council-request-1' },
+    });
     expect(JSON.stringify(res.body)).not.toContain('fixture-public-key');
     expect(await rolesOf(h, USER_AID)).toEqual(['workspace-user', 'nexus-admin']);
   });
 
-  it('does not touch keys when the admin role is not being granted', async () => {
+  it('does not open a second request while one for the same key is pending', async () => {
+    h = await startHarness();
+    await call(h, 'PUT', rolesPath(USER_AID), { roles: ['nexus-admin'] });
+    const again = await call(h, 'PUT', rolesPath(USER_AID), {
+      roles: ['workspace-user', 'nexus-admin'],
+    });
+    expect(again.status).toBe(200);
+    expect(h.councilOpened).toHaveLength(1);
+    expect(again.body.data).toMatchObject({
+      adminSigningKey: { registered: false, councilRequestId: 'council-request-1' },
+    });
+  });
+
+  it('asks the council for nothing when the key is already registered', async () => {
+    h = await startHarness({ registeredKeys: [USER_PID] });
+    const res = await call(h, 'PUT', rolesPath(USER_AID), { roles: ['nexus-admin'] });
+    expect(res.status).toBe(200);
+    expect(h.councilOpened).toEqual([]);
+    expect(res.body.data).toMatchObject({ adminSigningKey: { registered: true } });
+    expect(
+      (res.body.data?.['adminSigningKey'] as Record<string, unknown>)['councilRequestId']
+    ).toBe(undefined);
+  });
+
+  it('does not touch keys or the council when the admin role is not involved', async () => {
     h = await startHarness();
     await call(h, 'PUT', rolesPath(USER_AID), { roles: [] });
     expect(h.keypairsEnsuredFor).toEqual([]);
+    expect(h.councilOpened).toEqual([]);
   });
 
   it('refuses to make half an admin when signing keys are not configured', async () => {
@@ -245,6 +336,74 @@ describe('People & Access — making an admin makes the admin whole (Law E)', ()
     const res = await call(h, 'PUT', rolesPath(USER_AID), { roles: ['nexus-admin'] });
     expect(res.status).toBe(501);
     expect(await rolesOf(h, USER_AID)).toEqual(['workspace-user']);
+  });
+
+  it('refuses to grant the admin role when there is no council to register the key', async () => {
+    h = await startHarness({ withCouncil: false });
+    const res = await call(h, 'PUT', rolesPath(USER_AID), { roles: ['nexus-admin'] });
+    expect(res.status).toBe(501);
+    expect(res.body.error).toContain('signing council');
+    expect(await rolesOf(h, USER_AID)).toEqual(['workspace-user']);
+    expect(h.keypairsEnsuredFor).toEqual([]);
+  });
+
+  it('taking the admin role away asks the council to remove a registered key', async () => {
+    h = await startHarness({ registeredKeys: [SECOND_ADMIN_PID] });
+    await h.app.actorRegistry.register(
+      actor({
+        actorId: SECOND_ADMIN_AID,
+        principalId: SECOND_ADMIN_PID,
+        roles: ['nexus-admin' as NonEmpty],
+      })
+    );
+    const res = await call(h, 'PUT', rolesPath(SECOND_ADMIN_AID), { roles: ['workspace-user'] });
+    expect(res.status).toBe(200);
+    expect(h.councilOpened).toEqual([
+      {
+        operation: 'signing_council_change',
+        openedBy: ADMIN_PID,
+        payload: { action: 'remove_admin_key', principalId: SECOND_ADMIN_PID },
+      },
+    ]);
+    expect(res.body.data).toMatchObject({
+      adminSigningKey: { registered: true, removalRequestId: 'council-request-1' },
+    });
+  });
+
+  it('taking the admin role away from someone with no registered key asks for nothing', async () => {
+    h = await startHarness();
+    await h.app.actorRegistry.register(
+      actor({
+        actorId: SECOND_ADMIN_AID,
+        principalId: SECOND_ADMIN_PID,
+        roles: ['nexus-admin' as NonEmpty],
+      })
+    );
+    const res = await call(h, 'PUT', rolesPath(SECOND_ADMIN_AID), { roles: [] });
+    expect(res.status).toBe(200);
+    expect(h.councilOpened).toEqual([]);
+    // The private half that was never registered does not stay on disk.
+    expect(h.keypairsDiscardedFor).toEqual([SECOND_ADMIN_PID]);
+  });
+
+  it("removing an admin's access asks the council to remove their registered key", async () => {
+    h = await startHarness({ registeredKeys: [SECOND_ADMIN_PID] });
+    await h.app.actorRegistry.register(
+      actor({
+        actorId: SECOND_ADMIN_AID,
+        principalId: SECOND_ADMIN_PID,
+        roles: ['nexus-admin' as NonEmpty],
+      })
+    );
+    const res = await call(h, 'DELETE', `/workspace/admin/setup/actors/${SECOND_ADMIN_AID}`);
+    expect(res.status).toBe(200);
+    expect(h.councilOpened).toEqual([
+      {
+        operation: 'signing_council_change',
+        openedBy: ADMIN_PID,
+        payload: { action: 'remove_admin_key', principalId: SECOND_ADMIN_PID },
+      },
+    ]);
   });
 });
 

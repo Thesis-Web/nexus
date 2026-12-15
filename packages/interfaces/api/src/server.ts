@@ -436,10 +436,19 @@ export interface ApiDependencies {
    * answer 501.
    */
   actorCredentialIssuer?: import('@nexus/contracts').ActorCredentialIssuer;
-  /** Law E — ensures an admin principal's signing keypair (outline §S). */
-  ensureAdminSigningKeypair?: (
-    principalId: string
-  ) => Promise<{ readonly created: boolean; readonly publicKey: string }>;
+  /**
+   * Law E — makes sure an admin principal's signing keypair exists
+   * (outline §S) and says whether it is registered. Never registers.
+   */
+  ensureAdminSigningKeypair?: (principalId: string) => Promise<{
+    readonly created: boolean;
+    readonly publicKey: string;
+    readonly registered: boolean;
+  }>;
+  /** Law E — whether the principal's admin key is in the registered set. */
+  isAdminSigningKeyRegistered?: (principalId: string) => Promise<boolean>;
+  /** Law E — destroys an admin keypair that was never registered. */
+  discardUnregisteredAdminKeypair?: (principalId: string) => Promise<boolean>;
 
   // ── F4.1 SigningCouncil — federated mutation aggregator ─────────────────
   /**

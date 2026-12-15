@@ -175,8 +175,26 @@ export async function removePrincipal(
 export interface ActorRolesWriteResult {
   actorId: string;
   roles: readonly string[];
-  /** Present when the admin role was granted (signing keypair ensured). */
-  adminSigningKey?: { created: boolean; fingerprint: string };
+  /** Present when the write touched the person's admin role (Law E). */
+  adminSigningKey?: AdminSigningKeyReport;
+}
+
+/**
+ * What a People & Access write did about the person's admin signing key.
+ * The dashboard never registers or removes an admin key: the signing
+ * council does, with two registered admins' signatures.
+ */
+export interface AdminSigningKeyReport {
+  created?: boolean;
+  fingerprint?: string;
+  /** Whether the key is in the registered-admin set right now. */
+  registered: boolean;
+  /** The pending council request to register the key. */
+  councilRequestId?: string;
+  /** The pending council request to remove the key. */
+  removalRequestId?: string;
+  /** Why no removal request could be opened; the key is still registered. */
+  removalRequestError?: string;
 }
 
 export async function setActorRoles(

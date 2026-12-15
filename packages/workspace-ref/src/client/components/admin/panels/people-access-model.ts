@@ -10,6 +10,8 @@
 // authority on the envelope; where the actor has drifted, the row says
 // which fields, and saving the form brings the actor back.
 
+import type { AdminSigningKeyReport } from '../../../admin-writer-api.js';
+import { shortId } from '../../../short-id.js';
 import type {
   AdminCatalogActorEntry,
   AdminCatalogCredential,
@@ -267,4 +269,37 @@ export function systemOptionsFromConnectors(
     return Array.isArray(allowed) ? allowed.filter((s): s is string => typeof s === 'string') : [];
   });
   return [...new Set(systems)].filter(system => system !== '*').sort();
+}
+
+// ── Admin signing key (Law E) ───────────────────────────────────────
+
+const COUNCIL_PAGE = 'Signing Council & Lexicon';
+
+/**
+ * What a role change did to the person's admin signing key, in words for
+ * the admin who made the change; null when there is nothing to tell.
+ */
+export function adminKeyNote(report: AdminSigningKeyReport | undefined): string | null {
+  if (!report) return null;
+  if (!report.registered && report.councilRequestId !== undefined) {
+    return (
+      `Their admin signing key is not registered. The signing council has request ` +
+      `${shortId(report.councilRequestId)} to register it: two registered admins must sign it ` +
+      `on the ${COUNCIL_PAGE} page. Until then this person can sign nothing.`
+    );
+  }
+  if (report.removalRequestId !== undefined) {
+    return (
+      `Their admin signing key is still registered. The signing council has request ` +
+      `${shortId(report.removalRequestId)} to remove it: two registered admins must sign it ` +
+      `on the ${COUNCIL_PAGE} page.`
+    );
+  }
+  if (report.removalRequestError !== undefined) {
+    return (
+      `Their admin signing key is still registered and no removal request could be opened: ` +
+      `${report.removalRequestError}`
+    );
+  }
+  return null;
 }

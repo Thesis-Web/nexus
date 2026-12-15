@@ -33,6 +33,7 @@ import {
   type WriterResponse,
 } from '../../../admin-writer-api.js';
 import {
+  adminKeyNote,
   actorCreatePayload,
   actorUpdatePayload,
   emptyPersonForm,
@@ -245,19 +246,23 @@ export function PeopleAccessPanel({
           onCatalogReload();
           return;
         }
+        let keyNote: string | null = null;
         if (!sameMembers(draft.roles, formTarget.row.roles)) {
-          if (
-            !(await attempt(
-              () => setActorRoles(session, actor.actorId, draft.roles),
-              'Failed to save roles',
-              'Access was saved; roles were not: '
-            ))
-          ) {
+          const rolesSaved = await attempt(
+            () => setActorRoles(session, actor.actorId, draft.roles),
+            'Failed to save roles',
+            'Access was saved; roles were not: '
+          );
+          if (!rolesSaved) {
             onCatalogReload();
             return;
           }
+          keyNote = adminKeyNote(rolesSaved.data?.adminSigningKey);
         }
-        setFeedback({ type: 'success', msg: `Saved ${draft.displayName.trim()}.` });
+        setFeedback({
+          type: 'success',
+          msg: `Saved ${draft.displayName.trim()}.${keyNote ? ' ' + keyNote : ''}`,
+        });
       } else {
         const principalId =
           formTarget.kind === 'give_access' && formTarget.row.principal
@@ -286,22 +291,25 @@ export function PeopleAccessPanel({
           onCatalogReload();
           return;
         }
+        let keyNote: string | null = null;
         if (draft.roles.length > 0) {
-          if (
-            !(await attempt(
-              () => setActorRoles(session, actorId, draft.roles),
-              'Failed to save roles',
-              'The person was saved without roles: '
-            ))
-          ) {
+          const rolesSaved = await attempt(
+            () => setActorRoles(session, actorId, draft.roles),
+            'Failed to save roles',
+            'The person was saved without roles: '
+          );
+          if (!rolesSaved) {
             onCatalogReload();
             return;
           }
+          keyNote = adminKeyNote(rolesSaved.data?.adminSigningKey);
         }
         setSelectedKey(principalId);
         setFeedback({
           type: 'success',
-          msg: `Saved ${draft.displayName.trim()}. Issue a sign-in key so they can sign in.`,
+          msg:
+            `Saved ${draft.displayName.trim()}. Issue a sign-in key so they can sign in.` +
+            (keyNote ? ' ' + keyNote : ''),
         });
       }
       closeForm();

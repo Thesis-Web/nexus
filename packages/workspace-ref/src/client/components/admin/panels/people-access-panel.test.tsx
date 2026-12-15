@@ -337,6 +337,29 @@ describe('PeopleAccessPanel — edit access (Law C)', () => {
     expect((within(systems).getByLabelText('gmail') as HTMLInputElement).checked).toBe(true);
   });
 
+  it("tells the admin that a new admin's signing key waits on the council", async () => {
+    api.setActorRoles.mockResolvedValue({
+      ok: true,
+      data: {
+        actorId: 'a-mgr',
+        roles: ['workspace-user', 'nexus-admin'],
+        adminSigningKey: {
+          created: true,
+          fingerprint: 'sha256:abc',
+          registered: false,
+          councilRequestId: '7d3f0a52-0000-4000-8000-00000000beef',
+        },
+      },
+    });
+    renderPanel();
+    selectPerson('p-mgr');
+    fireEvent.click(within(detail()).getByRole('button', { name: 'Edit access' }));
+    tick('Roles', 'Nexus admin');
+    fireEvent.click(within(form()).getByRole('button', { name: 'Save person' }));
+    await waitFor(() => expect(screen.getByText(/is not registered/)).toBeTruthy());
+    expect(screen.getByText(/7d3f0a52…beef/)).toBeTruthy();
+  });
+
   it('writes roles only when they changed, and prints a refusal as sent', async () => {
     api.setActorRoles.mockResolvedValue({
       ok: false,

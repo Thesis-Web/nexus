@@ -16,6 +16,7 @@ import {
   principalUpdatePayload,
   systemOptionsFromConnectors,
   type PersonForm,
+  adminKeyNote,
 } from './people-access-model.js';
 
 const principal = (over: Partial<AdminCatalogPrincipal> & { principalId: string }) =>
@@ -286,5 +287,47 @@ describe('systemOptionsFromConnectors', () => {
         { connectorId: 'odd' },
       ])
     ).toEqual(['sales-finance', 'warehouse']);
+  });
+});
+
+describe('adminKeyNote — what a role change did to the admin signing key (Law E)', () => {
+  it('says the key waits on the council, which request, and what that means', () => {
+    const note = adminKeyNote({
+      created: true,
+      fingerprint: 'sha256:abc',
+      registered: false,
+      councilRequestId: '7d3f0a52-0000-4000-8000-00000000beef',
+    });
+    expect(note).toContain('is not registered');
+    expect(note).toContain('signing council');
+    expect(note).toContain('7d3f0a52…beef');
+    expect(note).toContain('two registered admins');
+    expect(note).toContain('can sign nothing');
+  });
+
+  it("says a removed admin's key is still registered until the council removes it", () => {
+    const note = adminKeyNote({
+      registered: true,
+      removalRequestId: '11111111-0000-4000-8000-00000000cafe',
+    });
+    expect(note).toContain('is still registered');
+    expect(note).toContain('11111111…cafe');
+    expect(note).toContain('two registered admins');
+  });
+
+  it('says so when no removal request could be opened', () => {
+    expect(
+      adminKeyNote({
+        registered: true,
+        removalRequestError: 'the signing council is not configured',
+      })
+    ).toContain('no removal request could be opened: the signing council is not configured');
+  });
+
+  it('says nothing when the key is registered and nothing is pending, or nothing was reported', () => {
+    expect(
+      adminKeyNote({ created: false, fingerprint: 'sha256:abc', registered: true })
+    ).toBeNull();
+    expect(adminKeyNote(undefined)).toBeNull();
   });
 });

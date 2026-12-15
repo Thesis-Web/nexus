@@ -12,6 +12,7 @@
  */
 import path from 'node:path';
 import type { NvgService, NvgRoutingPolicy, RoutingTrailReader, NonEmpty } from '@nexus/contracts';
+import { principalHoldsAdminRole } from '@nexus/contracts';
 import {
   loadAdminToken,
   loadControlPlaneKey,
@@ -19,6 +20,7 @@ import {
   SqliteActorCredentialStore,
   SqlitePrincipalRegistry,
   ensureAdminSigningKeypair,
+  discardUnregisteredAdminKeypair,
   SqliteSessionStore,
   SqliteDelegationStore,
   SqlitePendingApprovalStore,
@@ -303,6 +305,7 @@ export async function cmdServe(opts: ServeOptions): Promise<void> {
     runLedger: runLedgerWriterShared,
     fixturesRoot: process.cwd(),
   });
+  const councilActorRegistry = new SqliteActorRegistry(db);
   const signingCouncil = new SigningCouncil({
     store: new InMemorySigningCouncilRequestStore(),
     runLedger: runLedgerWriterShared,
@@ -325,6 +328,10 @@ export async function cmdServe(opts: ServeOptions): Promise<void> {
       }),
       signing_council_change: buildSigningCouncilChangeDispatcher({
         keyDirectory,
+        // A key is registered only for someone who is an admin when the
+        // second signature lands (Law E).
+        holdsAdminRole: async principalId =>
+          principalHoldsAdminRole(await councilActorRegistry.list(), principalId),
       }),
       policy_bundle_replace: buildPolicyBundleReplaceDispatcher({
         controlPlaneKeypair: controlPlaneKey,
@@ -419,9 +426,14 @@ export async function cmdServe(opts: ServeOptions): Promise<void> {
     infraRunIdNamespace,
     keyDirectory,
     // AMEND-nexus-admin-people-access Law E — granting the admin role
-    // ensures that principal's signing keypair under keys/admins/.
+    // makes that principal's private half under keys/admins/ and never
+    // registers it: the signing council does (2-of-2).
     ensureAdminSigningKeypair: (principalId: string) =>
-      ensureAdminSigningKeypair(keyDirectory, principalId),
+      ensureAdminSigningKeypair(keyDirectory, principalId, 'await_council'),
+    isAdminSigningKeyRegistered: async (principalId: string) =>
+      (await loadAdminPublicKey(principalId as NonEmpty)) !== null,
+    discardUnregisteredAdminKeypair: (principalId: string) =>
+      discardUnregisteredAdminKeypair(keyDirectory, principalId),
     // §4.1 — best-effort: report any admin signing keypair as present.
     // The dashboard panel uses this to show the fallback CLI-instructions
     // block when missing; per-principal checking happens inside ModeSigner.

@@ -171,7 +171,21 @@ export interface AdminSigningKeypairStatus {
   /** True when this call generated the keypair. */
   readonly created: boolean;
   readonly publicKey: Base64Url;
+  /** True when this key is in the registered-admin set (`<id>.public.json`). */
+  readonly registered: boolean;
 }
+
+/**
+ * Who may put the public half into the registered-admin set.
+ *
+ * - `await_council`: nobody here. The private half is made and nothing is
+ *   registered; the signing council registers the key (F4.1
+ *   `signing_council_change`, 2-of-2). This is what a role grant uses.
+ * - `host_bootstrap`: this call, run by the operator on the host at
+ *   install. F4.1: the first admin key "must already exist on disk"
+ *   before any council request can be opened.
+ */
+export type AdminKeyRegistration = 'await_council' | 'host_bootstrap';
 
 async function readJsonIfPresent(filePath: string): Promise<Record<string, unknown> | null> {
   try {
@@ -184,17 +198,21 @@ async function readJsonIfPresent(filePath: string): Promise<Record<string, unkno
 
 /**
  * Outline §S: every admin principal has a server-side signing keypair at
- * `<keyDirectory>/admins/<principalId>.keypair.json` (0600) with a
- * companion `<principalId>.public.json`. This makes sure both exist.
+ * `<keyDirectory>/admins/<principalId>.keypair.json` (0600). Its public
+ * half, `<principalId>.public.json`, is the principal's entry in the
+ * registered-admin set: it verifies that admin's signed mutations and it
+ * is the signing council's membership.
  *
- * An existing keypair is never replaced: signatures already made with it
- * must stay verifiable. A missing public half is rewritten from the
- * keypair it belongs to. Used when the admin role is granted
- * (AMEND-nexus-admin-people-access-v0-1-0 Law E) and by the dev bring-up.
+ * This makes sure the keypair exists. An existing keypair is never
+ * replaced: signatures already made with it must stay verifiable. Whether
+ * the public half is written is the caller's explicit choice
+ * (`AdminKeyRegistration`); under `await_council` it never is.
+ * A registration that names a different key fails closed.
  */
 export async function ensureAdminSigningKeypair(
   keyDirectory: string,
-  principalId: string
+  principalId: string,
+  registration: AdminKeyRegistration
 ): Promise<AdminSigningKeypairStatus> {
   if (!UUID_PATTERN.test(principalId)) {
     throw new Error('principalId must be a UUID');
@@ -231,11 +249,48 @@ export async function ensureAdminSigningKeypair(
   }
 
   const publicOnly = await readJsonIfPresent(publicPath);
+  if (registration === 'await_council') {
+    if (publicOnly === null) return { created, publicKey, registered: false };
+    if (publicOnly['publicKey'] !== publicKey) {
+      throw new Error(`registered admin key does not match the keypair of ${principalId}`);
+    }
+    return { created, publicKey, registered: true };
+  }
   if (publicOnly?.['publicKey'] !== publicKey) {
     await fs.writeFile(publicPath, JSON.stringify({ publicKey }, null, 2), {
       encoding: 'utf-8',
       mode: 0o644,
     });
   }
-  return { created, publicKey };
+  return { created, publicKey, registered: true };
+}
+
+/**
+ * Destroy an admin signing keypair that was never registered: the role
+ * was granted, the council had not yet approved the key, and the role was
+ * taken away again. A private half must not outlive the reason it was
+ * made. A REGISTERED key is never touched here: only the signing council
+ * removes one (and destroys its private half when it does). Returns
+ * whether a keypair was destroyed.
+ */
+export async function discardUnregisteredAdminKeypair(
+  keyDirectory: string,
+  principalId: string
+): Promise<boolean> {
+  if (!UUID_PATTERN.test(principalId)) {
+    throw new Error('principalId must be a UUID');
+  }
+  const adminsDirectory = path.join(keyDirectory, 'admins');
+  if (
+    (await readJsonIfPresent(path.join(adminsDirectory, `${principalId}.public.json`))) !== null
+  ) {
+    return false;
+  }
+  try {
+    await fs.unlink(path.join(adminsDirectory, `${principalId}.keypair.json`));
+    return true;
+  } catch (err) {
+    if ((err as { code?: string }).code === 'ENOENT') return false;
+    throw err;
+  }
 }

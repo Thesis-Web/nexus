@@ -183,14 +183,21 @@ describe('E2E category 15 — People & Access', () => {
     expect(JSON.stringify(catalog.body)).not.toContain(firstKey);
   });
 
-  it('E2E-153 granting the admin role makes an admin who can sign their own writes', async () => {
+  it('E2E-153 granting the admin role registers no key: the signing council does', async () => {
     const grant = await asAdmin('PUT', `/workspace/admin/setup/actors/${personActorId}/roles`, {
       roles: ['workspace-user', 'nexus-admin'],
     });
     expect(grant.status, grant.body.error).toBe(200);
-    expect(grant.body.data?.['adminSigningKey']).toMatchObject({ created: true });
-    const keypair = path.join(h.cwd, 'keys', 'admins', `${personPrincipalId}.keypair.json`);
+    const key = grant.body.data?.['adminSigningKey'] as Record<string, unknown>;
+    expect(key).toMatchObject({ created: true, registered: false });
+    const requestId = String(key['councilRequestId']);
+
+    // The private half exists; the registration does not.
+    const admins = path.join(h.cwd, 'keys', 'admins');
+    const keypair = path.join(admins, `${personPrincipalId}.keypair.json`);
+    const registration = path.join(admins, `${personPrincipalId}.public.json`);
     expect((await fs.stat(keypair)).mode & 0o777).toBe(0o600);
+    await expect(fs.stat(registration)).rejects.toThrow();
 
     const jwt = await tokenFor(firstKey);
     const elevated = await elevate(jwt, personPrincipalId, firstKey);
@@ -198,13 +205,37 @@ describe('E2E category 15 — People & Access', () => {
     const elev = String(elevated.body.data?.['elevatedSessionId']);
     secondAdmin = { jwt, elev };
 
-    // A signed write by the new admin: without the keypair this is 412.
+    // The new admin holds the role and an elevated session, and can sign
+    // nothing: no write, and not the request for their own key.
     const write = await http('PUT', `/workspace/admin/setup/actors/${personActorId}`, {
       jwt,
       elev,
       body: { displayName: 'Dana Whitfield (admin)' },
     });
-    expect(write.status, write.body.error).toBe(200);
+    expect(write.status).not.toBe(200);
+    const selfSign = await http(
+      'POST',
+      `/workspace/admin/signing/requests/${requestId}/signatures`,
+      { jwt, elev, body: {} }
+    );
+    expect(selfSign.status).toBe(403);
+    expect(selfSign.body.error).toContain('UNKNOWN_ADMIN');
+
+    // The council holds the request. One registered admin signing it is
+    // not enough: threshold 2.
+    const signed = await asAdmin(
+      'POST',
+      `/workspace/admin/signing/requests/${requestId}/signatures`,
+      {}
+    );
+    expect(signed.status, signed.body.error).toBe(200);
+    expect(signed.body.data).toMatchObject({
+      operation: 'signing_council_change',
+      status: 'pending',
+      payload: { action: 'add_admin_key', principalId: personPrincipalId },
+    });
+    expect((signed.body.data?.['signatures'] as unknown[]).length).toBe(1);
+    await expect(fs.stat(registration)).rejects.toThrow();
   });
 
   it('E2E-154 the last admin cannot be removed, the second-to-last can', async () => {

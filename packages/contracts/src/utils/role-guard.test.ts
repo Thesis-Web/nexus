@@ -3,7 +3,13 @@
  * AMEND-nexus-admin-people-access-v0-1-0 §2 Law D.
  */
 import { describe, it, expect } from 'vitest';
-import { ROLE_CATALOG, isCatalogRole, wouldLeaveNoAdmin, type AdminHolder } from './role-guard.js';
+import {
+  ROLE_CATALOG,
+  isCatalogRole,
+  principalHoldsAdminRole,
+  wouldLeaveNoAdmin,
+  type AdminHolder,
+} from './role-guard.js';
 
 const admin = (actorId: string, over: Partial<AdminHolder> = {}): AdminHolder => ({
   actorId,
@@ -99,5 +105,25 @@ describe('wouldLeaveNoAdmin', () => {
         roles: ['nexus-admin', 'workspace-user'],
       })
     ).toBe(false);
+  });
+});
+
+describe('principalHoldsAdminRole', () => {
+  const held = (principalId: string, over: Partial<AdminHolder> = {}) => ({
+    actorId: `actor-of-${principalId}`,
+    principalId,
+    roles: ['nexus-admin'],
+    ...over,
+  });
+
+  it('is true for a principal with an enabled admin actor', () => {
+    expect(principalHoldsAdminRole([held('p1')], 'p1')).toBe(true);
+  });
+
+  it('is false when the role is gone, the actor is disabled, or the principal is someone else', () => {
+    expect(principalHoldsAdminRole([held('p1', { roles: ['workspace-user'] })], 'p1')).toBe(false);
+    expect(principalHoldsAdminRole([held('p1', { enabled: false })], 'p1')).toBe(false);
+    expect(principalHoldsAdminRole([held('p2')], 'p1')).toBe(false);
+    expect(principalHoldsAdminRole([], 'p1')).toBe(false);
   });
 });

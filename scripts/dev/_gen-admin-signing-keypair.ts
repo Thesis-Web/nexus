@@ -18,8 +18,11 @@
  * loadAdminPublicKey (packages/core/src/modes/mode-manager.ts) for
  * signature verification.
  *
- * Idempotent. The work is core's `ensureAdminSigningKeypair`, the same
- * function the dashboard uses when the admin role is granted to a person
+ * Idempotent. This is the host bootstrap of F4.1: the first admin key
+ * "must already exist on disk" before any council request can be opened.
+ * It is the only caller that registers a key itself (`host_bootstrap`).
+ * The dashboard never does: granting the admin role makes the private
+ * half and asks the signing council to register it
  * (AMEND-nexus-admin-people-access-v0-1-0 Law E). The underscore prefix
  * marks this as a dev-only helper for the default admin.
  */
@@ -29,7 +32,7 @@ import { ensureAdminSigningKeypair } from '../../packages/core/src/crypto/key-ma
 const DEV_ADMIN_PRINCIPAL = '00000000-0000-4000-a000-000000000001';
 
 async function main(): Promise<void> {
-  const status = await ensureAdminSigningKeypair('keys', DEV_ADMIN_PRINCIPAL);
+  const status = await ensureAdminSigningKeypair('keys', DEV_ADMIN_PRINCIPAL, 'host_bootstrap');
   const keypairPath = path.join('keys', 'admins', `${DEV_ADMIN_PRINCIPAL}.keypair.json`);
   console.log(status.created ? `✓ wrote ${keypairPath}` : `= ${keypairPath} already present`);
 }

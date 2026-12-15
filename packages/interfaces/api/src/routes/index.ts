@@ -179,6 +179,12 @@ export function registerAllRoutes(
     ...(deps.ensureAdminSigningKeypair !== undefined
       ? { ensureAdminSigningKeypair: deps.ensureAdminSigningKeypair }
       : {}),
+    ...(deps.isAdminSigningKeyRegistered !== undefined
+      ? { isAdminSigningKeyRegistered: deps.isAdminSigningKeyRegistered }
+      : {}),
+    ...(deps.discardUnregisteredAdminKeypair !== undefined
+      ? { discardUnregisteredAdminKeypair: deps.discardUnregisteredAdminKeypair }
+      : {}),
     // F4.1 SigningCouncil — federated mutation aggregator. Required in
     // production for /workspace/admin/signing/* + /workspace/admin/lexicon/*
     // routes (otherwise 501).
