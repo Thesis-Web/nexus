@@ -351,10 +351,17 @@ function computeInputSlotReads(nodeKey: string, expanded: ExpandedTemplate): Slo
 }
 
 /**
- * Synthesize an NxsActionTemplate for a kind='nxs' node. V1 payload
- * convention: generic structure naming the operation + target +
- * operands. Mock connectors in the integration test accept this shape;
- * V2 connectors interpret it per their target system semantics.
+ * Synthesize an NxsActionTemplate for a kind='nxs' node.
+ *
+ * As built, the payload names the operation, the target and the
+ * operands, and holds no query. That is short of the canon: outline
+ * §6.2 shows the planner's nxs_dispatch node carrying the query, and
+ * AMEND-nexus-planner-dispatch-correctness-v0-2-0 (Hard Law #5, Q6) makes
+ * the planner the only author of that node. The lexicon tables of
+ * AMEND-nexus-planner-db-lexicon-v0-2-1 §2.1 have no field that holds a
+ * query, so there is nothing for this function to read one from. Open as
+ * F-28 (AMEND-nexus-planner-agent-assignment-v0-1-0 §7); the Postgres
+ * connector refuses this payload until it is settled.
  */
 function synthesizeNxsActionTemplate(
   node: PlannerWorkflowNode,
