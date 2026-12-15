@@ -43,6 +43,7 @@ import * as os from 'node:os';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import { stopProcessGroup } from '../support/process-group.js';
+import { prepareIsolatedCwd } from '../support/isolated-cwd.js';
 import type { UserLadderRole } from '../../scripts/seeds/user-ladder-seeds.js';
 
 export interface RunPostBody {
@@ -60,6 +61,12 @@ export interface E2EHarness {
   readonly baseUrl: string;
   readonly cwd: string;
   shutdown(): Promise<void>;
+  /**
+   * Stops and starts this suite's server on the same port, database and
+   * folder, so a setup change the writer reports as `requiresRestart`
+   * (a channel or connector manifest) takes effect. Isolated mode only.
+   */
+  restart(): Promise<void>;
   jwtFor(role: UserLadderRole | 'dev-admin'): Promise<string>;
   elevatedSessionFor(role: UserLadderRole | 'dev-admin', jwt: string): Promise<string>;
   createRun(jwt: string, body: RunPostBody): Promise<{ runId: string; planPreview: unknown }>;
@@ -191,6 +198,8 @@ export async function bootHarness(opts?: {
   // responsibility to tear down.
   let child: ChildProcess | null = null;
   let tmpCwd: string | null = null;
+  // Isolated mode: spawns this suite's server and waits for health.
+  let startServer: (() => Promise<void>) | null = null;
 
   if (mode === 'shared') {
     if (!envBaseUrl) {
@@ -217,14 +226,11 @@ export async function bootHarness(opts?: {
     await waitForHealth(baseUrl, opts?.startupTimeoutMs ?? 10_000);
   } else {
     tmpCwd = await fs.mkdtemp(path.join(os.tmpdir(), 'nx-e2e-'));
-    // Symlink-clone the configuration the server needs. The composition
-    // root reads CWD-relative paths for keys/, config/, fixtures/. We
-    // need the test to have a separate sqlite + ledger jsonl so isolated-
-    // mode suites don't interfere, but the keys + manifests can be
-    // shared with the repo source.
-    for (const subdir of ['keys', 'config', 'fixtures']) {
-      await fs.symlink(path.join(repoRoot, subdir), path.join(tmpCwd, subdir), 'dir');
-    }
+    // The composition root reads CWD-relative keys/, config/, fixtures/.
+    // The suite reads the repo's, and every write it causes (a dashboard
+    // manifest write, an approver key) stays in tmpCwd
+    // (tests/support/isolated-cwd.ts).
+    await prepareIsolatedCwd(repoRoot, tmpCwd);
 
     const port = await findFreePort();
     const env = {
@@ -256,18 +262,29 @@ export async function bootHarness(opts?: {
     // ledger via the env overrides above).
     // detached: the server tree (pnpm → tsx → node) leads its own process
     // group, so shutdown() can stop all of it (tests/support/process-group).
-    child = spawn('pnpm', ['--dir', repoRoot, 'nexus', 'serve', '--port', String(port)], {
-      cwd: tmpCwd,
-      env,
-      stdio: opts?.verbose ? 'inherit' : ['ignore', 'pipe', 'pipe'],
-      detached: true,
-    });
-
+    const serverCwd = tmpCwd;
     baseUrl = `http://127.0.0.1:${port}`;
+    startServer = async () => {
+      const started = spawn('pnpm', ['--dir', repoRoot, 'nexus', 'serve', '--port', String(port)], {
+        cwd: serverCwd,
+        env,
+        stdio: opts?.verbose ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+        detached: true,
+      });
+      child = started;
+      try {
+        await waitForHealth(baseUrl, opts?.startupTimeoutMs ?? 60_000);
+      } catch (err) {
+        await stopProcessGroup(started).catch(() => undefined);
+        child = null;
+        throw err;
+      }
+    };
     try {
-      await waitForHealth(baseUrl, opts?.startupTimeoutMs ?? 60_000);
+      await startServer();
     } catch (err) {
-      child.kill('SIGTERM');
+      // A suite that never started leaves no temp folder behind.
+      await fs.rm(serverCwd, { recursive: true, force: true }).catch(() => undefined);
       throw err;
     }
     ledgerCwd = tmpCwd;
@@ -325,9 +342,19 @@ export async function bootHarness(opts?: {
     }
   }
 
+  async function restart(): Promise<void> {
+    if (startServer === null || child === null) {
+      throw new Error('harness.restart(): isolated mode only (shared server is not ours)');
+    }
+    await stopProcessGroup(child);
+    child = null;
+    await startServer();
+  }
+
   return {
     baseUrl,
     cwd: ledgerCwd,
+    restart,
     shutdown,
     async jwtFor(role) {
       const apiKey = await loadApiKey(role);
