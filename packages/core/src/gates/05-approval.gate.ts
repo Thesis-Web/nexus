@@ -113,7 +113,12 @@ export class ApprovalGate implements Gate {
     // AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §3.1 (Q5): a channel
     // that names no approvers is disabled. Fail closed before any request is
     // opened; there is no open channel by omission.
-    if (channel.approverIds.length === 0) {
+    // A channel built without the list (a plug-in that predates it) is
+    // disabled too, never an error.
+    const approverIds: readonly NonEmpty[] = Array.isArray(channel.approverIds)
+      ? channel.approverIds
+      : [];
+    if (approverIds.length === 0) {
       return deny(
         DENIAL_CODE.APPROVAL_CHANNEL_DISABLED,
         `channel ${channelId} names no approvers — disabled`,
@@ -218,7 +223,12 @@ export class ApprovalGate implements Gate {
     // AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §3.1 step 4: after the signature verifies, the approver must be one
     // the channel names. A decision from anyone else is not counted, grant
     // or deny.
-    if (!channel.approverIds.includes(response.decidedBy as NonEmpty)) {
+    // The channel names principals (§2.1); the approver id is the key-
+    // holding actor (§20.3), so its principal is what must be named.
+    const approverPrincipal = await context.approverRegistry.principalOf(
+      response.decidedBy as NonEmpty
+    );
+    if (approverPrincipal === null || !approverIds.includes(approverPrincipal)) {
       return deny(
         DENIAL_CODE.APPROVAL_RESPONSE_REJECTED,
         `approver '${response.decidedBy}' is not named by channel ${channelId}`,

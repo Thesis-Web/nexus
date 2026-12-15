@@ -256,10 +256,14 @@ class BroadTokenBypassConnector implements Connector {
 function makeMockChannel(
   decision: 'approved' | 'denied' | 'timeout',
   approverPair: KeyPair,
-  approverId: string
+  approverId: string,
+  approverPrincipalId: string
 ): ApprovalChannel {
   return {
     channelId: 'cli',
+    // The channel names the approver's principal (approval-ux AMEND Q5);
+    // the approver signs as its key-holding actor (§20.3).
+    approverIds: [approverPrincipalId],
     async dispatch() {},
     async awaitDecision(request): Promise<ApprovalResponse | null> {
       if (decision === 'timeout') return null;
@@ -445,7 +449,12 @@ export async function runScenario(
   const channelRegistry = new SimpleChannelRegistry();
   if (setup.approver && approverPair) {
     channelRegistry.register(
-      makeMockChannel(options.approvalDecision ?? 'approved', approverPair, setup.approver.actorId)
+      makeMockChannel(
+        options.approvalDecision ?? 'approved',
+        approverPair,
+        setup.approver.actorId,
+        principal.principalId
+      )
     );
   }
 

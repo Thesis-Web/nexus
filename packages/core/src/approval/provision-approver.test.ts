@@ -18,41 +18,50 @@ const pair = (publicKey: string): KeyPair =>
   ({ publicKey, privateKey: 'priv', generatedAt: 'now', purpose: 'approver' }) as KeyPair;
 
 describe('provisionApprover', () => {
-  it('generates a key when none is held, and registers its public half', async () => {
-    const registry = { registerForPrincipal: vi.fn().mockResolvedValue(undefined) };
+  const registry = (humanActor = 'actor-h1') => ({
+    humanActorOf: vi.fn().mockResolvedValue(humanActor),
+    register: vi.fn().mockResolvedValue(undefined),
+  });
+
+  it("generates a key for the person's human actor when none is held, and registers it", async () => {
+    const reg = registry();
     const generate = vi.fn().mockResolvedValue(pair('pub-new'));
-    await provisionApprover('p-1' as NonEmpty, {
-      registry,
+    const approverId = await provisionApprover('p-1' as NonEmpty, {
+      registry: reg,
       loadKey: vi.fn().mockRejectedValue(new Error('Approver key not found')),
       generateKey: generate,
     });
-    expect(generate).toHaveBeenCalledWith('p-1');
-    expect(registry.registerForPrincipal).toHaveBeenCalledWith('p-1', 'pub-new', []);
+    expect(reg.humanActorOf).toHaveBeenCalledWith('p-1');
+    expect(generate).toHaveBeenCalledWith('actor-h1');
+    expect(reg.register).toHaveBeenCalledWith('actor-h1', 'pub-new', []);
+    expect(approverId).toBe('actor-h1');
   });
 
   it('reuses a held key: never rotates an approver behind their back', async () => {
-    const registry = { registerForPrincipal: vi.fn().mockResolvedValue(undefined) };
+    const reg = registry();
     const generate = vi.fn();
     await provisionApprover('p-1' as NonEmpty, {
-      registry,
+      registry: reg,
       loadKey: vi.fn().mockResolvedValue(pair('pub-held')),
       generateKey: generate,
     });
     expect(generate).not.toHaveBeenCalled();
-    expect(registry.registerForPrincipal).toHaveBeenCalledWith('p-1', 'pub-held', []);
+    expect(reg.register).toHaveBeenCalledWith('actor-h1', 'pub-held', []);
   });
 
-  it('a registry refusal (no single human actor) is passed up, not swallowed', async () => {
-    const registry = {
-      registerForPrincipal: vi.fn().mockRejectedValue(new Error('needs exactly one human actor')),
-    };
+  it('a principal without exactly one human actor is refused before any key is made', async () => {
+    const reg = registry();
+    reg.humanActorOf.mockRejectedValue(new Error('needs exactly one human actor, found 0'));
+    const generate = vi.fn();
     await expect(
       provisionApprover('p-1' as NonEmpty, {
-        registry,
-        loadKey: vi.fn().mockResolvedValue(pair('pub-held')),
-        generateKey: vi.fn(),
+        registry: reg,
+        loadKey: vi.fn().mockRejectedValue(new Error('none')),
+        generateKey: generate,
       })
     ).rejects.toThrow('exactly one human actor');
+    expect(generate).not.toHaveBeenCalled();
+    expect(reg.register).not.toHaveBeenCalled();
   });
 });
 

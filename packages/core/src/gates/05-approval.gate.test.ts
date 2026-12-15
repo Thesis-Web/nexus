@@ -198,7 +198,7 @@ describe('Gate 05 — Approval', () => {
     const channel: ApprovalChannel = {
       channelId: 'cli',
       channelVersion: 'v0.1.0',
-      approverIds: ['approver-001'],
+      approverIds: ['p-approver-001'],
       dispatch: vi.fn().mockResolvedValue(undefined),
       awaitDecision: vi.fn().mockResolvedValue(null),
     };
@@ -238,7 +238,7 @@ describe('Gate 05 — Approval', () => {
     const channel: ApprovalChannel = {
       channelId: 'cli',
       channelVersion: 'v0.1.0',
-      approverIds: ['approver-001'],
+      approverIds: ['p-approver-001'],
       dispatch: vi.fn().mockResolvedValue(undefined),
       awaitDecision: vi.fn().mockResolvedValue(response),
     };
@@ -248,6 +248,7 @@ describe('Gate 05 — Approval', () => {
     (ctx as Record<string, unknown>).approverRegistry = {
       getPublicKey: vi.fn().mockResolvedValue(approverPubKey),
       register: vi.fn(),
+      principalOf: vi.fn(async (id: string) => `p-${id}`),
     };
 
     const result = await gate.evaluate(baseAction(), ctx, []);
@@ -274,7 +275,7 @@ describe('Gate 05 — Approval', () => {
     const channel: ApprovalChannel = {
       channelId: 'cli',
       channelVersion: 'v0.1.0',
-      approverIds: ['approver-001'],
+      approverIds: ['p-approver-001'],
       dispatch: vi.fn().mockResolvedValue(undefined),
       awaitDecision: vi.fn().mockResolvedValue(response),
     };
@@ -312,7 +313,7 @@ describe('Gate 05 — Approval', () => {
     const channel: ApprovalChannel = {
       channelId: 'cli',
       channelVersion: 'v0.1.0',
-      approverIds: ['approver-001'],
+      approverIds: ['p-approver-001'],
       dispatch: vi.fn().mockResolvedValue(undefined),
       awaitDecision: vi.fn().mockResolvedValue(null),
     };
@@ -345,7 +346,7 @@ describe('Gate 05 — Approval', () => {
     const channel: ApprovalChannel = {
       channelId: 'cli',
       channelVersion: 'v0.1.0',
-      approverIds: ['approver-001'],
+      approverIds: ['p-approver-001'],
       dispatch: vi.fn().mockResolvedValue(undefined),
       awaitDecision: vi.fn().mockResolvedValue(null),
     };
@@ -409,10 +410,11 @@ describe('Gate 05 — approver scope (approval-ux AMEND Q5)', () => {
   it('APP-03: a validly signed grant from a registered approver the channel does not name is rejected', async () => {
     const gate = new ApprovalGate(await loadControlPlaneKey());
     const { response, publicKey } = await signedResponse('approver-outsider');
-    const ctx = makeCtx(scopedChannel(['approver-001'], response), makeTemplate('cli'));
+    const ctx = makeCtx(scopedChannel(['p-approver-001'], response), makeTemplate('cli'));
     (ctx as Record<string, unknown>).approverRegistry = {
       getPublicKey: vi.fn().mockResolvedValue(publicKey),
       register: vi.fn(),
+      principalOf: vi.fn(async (id: string) => `p-${id}`),
     };
     const result = await gate.evaluate(baseAction(), ctx, []);
     expect(result.decision.outcome).toBe('deny');
@@ -426,10 +428,11 @@ describe('Gate 05 — approver scope (approval-ux AMEND Q5)', () => {
       'approver-outsider',
       APPROVAL_DECISION_LABEL.DENIED
     );
-    const ctx = makeCtx(scopedChannel(['approver-001'], response), makeTemplate('cli'));
+    const ctx = makeCtx(scopedChannel(['p-approver-001'], response), makeTemplate('cli'));
     (ctx as Record<string, unknown>).approverRegistry = {
       getPublicKey: vi.fn().mockResolvedValue(publicKey),
       register: vi.fn(),
+      principalOf: vi.fn(async (id: string) => `p-${id}`),
     };
     const result = await gate.evaluate(baseAction(), ctx, []);
     expect(result.decision.denialCode).toBe(DENIAL_CODE.APPROVAL_RESPONSE_REJECTED);
@@ -448,7 +451,7 @@ describe('Gate 05 — approver scope (approval-ux AMEND Q5)', () => {
     };
     const result = await gate.evaluate(
       baseAction(),
-      makeCtx(scopedChannel(['approver-001'], timedOut), makeTemplate('cli')),
+      makeCtx(scopedChannel(['p-approver-001'], timedOut), makeTemplate('cli')),
       []
     );
     expect(result.decision.outcome).toBe('deny');
@@ -461,25 +464,49 @@ describe('Gate 05 — approver scope (approval-ux AMEND Q5)', () => {
       'approver-001',
       APPROVAL_DECISION_LABEL.TIMED_OUT
     );
-    const ctx = makeCtx(scopedChannel(['approver-001'], response), makeTemplate('cli'));
+    const ctx = makeCtx(scopedChannel(['p-approver-001'], response), makeTemplate('cli'));
     (ctx as Record<string, unknown>).approverRegistry = {
       getPublicKey: vi.fn().mockResolvedValue(publicKey),
       register: vi.fn(),
+      principalOf: vi.fn(async (id: string) => `p-${id}`),
     };
     const result = await gate.evaluate(baseAction(), ctx, []);
     expect(result.decision.outcome).toBe('deny');
+  });
+
+  it('a channel built without an approver list is disabled, never an error', async () => {
+    const gate = new ApprovalGate(await loadControlPlaneKey());
+    const channel = scopedChannel([], null);
+    delete (channel as { approverIds?: unknown }).approverIds;
+    const result = await gate.evaluate(baseAction(), makeCtx(channel, makeTemplate('cli')), []);
+    expect(result.decision.denialCode).toBe(DENIAL_CODE.APPROVAL_CHANNEL_DISABLED);
+    expect(channel.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('a validly signed answer from an approver with no known principal is rejected', async () => {
+    const gate = new ApprovalGate(await loadControlPlaneKey());
+    const { response, publicKey } = await signedResponse('approver-001');
+    const ctx = makeCtx(scopedChannel(['p-approver-001'], response), makeTemplate('cli'));
+    (ctx as Record<string, unknown>).approverRegistry = {
+      getPublicKey: vi.fn().mockResolvedValue(publicKey),
+      register: vi.fn(),
+      principalOf: vi.fn().mockResolvedValue(null),
+    };
+    const result = await gate.evaluate(baseAction(), ctx, []);
+    expect(result.decision.denialCode).toBe(DENIAL_CODE.APPROVAL_RESPONSE_REJECTED);
   });
 
   it('APP-04: a valid grant from a named approver passes', async () => {
     const gate = new ApprovalGate(await loadControlPlaneKey());
     const { response, publicKey } = await signedResponse('approver-002');
     const ctx = makeCtx(
-      scopedChannel(['approver-001', 'approver-002'], response),
+      scopedChannel(['p-approver-001', 'p-approver-002'], response),
       makeTemplate('cli')
     );
     (ctx as Record<string, unknown>).approverRegistry = {
       getPublicKey: vi.fn().mockResolvedValue(publicKey),
       register: vi.fn(),
+      principalOf: vi.fn(async (id: string) => `p-${id}`),
     };
     const result = await gate.evaluate(baseAction(), ctx, []);
     expect(result.decision.outcome).toBe('pass');

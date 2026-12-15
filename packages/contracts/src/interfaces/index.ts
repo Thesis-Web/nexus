@@ -741,6 +741,12 @@ export interface Approver {
 export interface ApproverRegistry {
   getPublicKey(approverId: NonEmpty): Promise<Base64Url | null>;
   register(actorId: Uuid, publicKey: Base64Url, channels: string[]): Promise<void>;
+  /**
+   * The principal a registered approver acts for; null if the id is not a
+   * registered approver. Gate 05 checks it against the channel's
+   * approverIds (AMEND-nexus-admin-in-browser-approval-ux-v0-1-0 §2.1).
+   */
+  principalOf(approverId: NonEmpty): Promise<NonEmpty | null>;
 }
 
 // ─── F4.13 Admin Signed Mutation Envelopes — Hard Law #10 ─────────────────

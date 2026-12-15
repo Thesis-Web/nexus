@@ -479,10 +479,10 @@ export async function cmdServe(opts: ServeOptions): Promise<void> {
   let workspaceApiDeps: WorkspaceApiDeps = {};
   if (opts.bootstrapWorkspaceApiDeps) {
     const approverRegistry = new SqliteApproverRegistry(db);
-    const loadApproverKey = async (principalId: string): Promise<string | null> => {
-      const key = await approverRegistry.getPublicKey(principalId as NonEmpty);
-      return key !== null ? principalId : null;
-    };
+    // Workspace spec §7.8: the bridge resolves the signed-in principal to
+    // its approverId: the person's one key-holding human actor (§20.3).
+    const loadApproverKey = (principalId: string): Promise<string | null> =>
+      approverRegistry.approverIdFor(principalId as NonEmpty);
     workspaceApiDeps = await opts.bootstrapWorkspaceApiDeps({
       approvalStore: baseDeps.approvalStore,
       decideApproval,
