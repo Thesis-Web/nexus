@@ -223,9 +223,27 @@ const CHAT_WORKSPACE: WorkspaceManifestRecord = {
   configuration: { defaultChatAgentId: CHAT_AGENT_ID },
 };
 
+// The integration user's ceiling: what the fixture agents hold, on the
+// systems they list (outline §B line 277), carried by the request's claims
+// (outline §6.1 step 6 line 915).
+const USER_CLAIMS: WorkspaceRunRequest['claims'] = {
+  principalIdentity: 'integ-principal' as NonEmpty,
+  roleAssignments: [],
+  capabilityCeilings: [
+    {
+      allowedSystems: [...new Set(ALL_AGENTS.flatMap(a => a.allowedSystems))],
+      allowedCapabilities: [...new Set(ALL_AGENTS.flatMap(a => a.capabilities))],
+      maxRiskTier: 'medium',
+    },
+  ],
+  environmentContext: 'reference',
+  actorClass: 'HUMAN',
+};
+
 function makeRunRequest(overrides: Partial<WorkspaceRunRequest> = {}): WorkspaceRunRequest {
   return {
     runId: randomUUID() as Uuid,
+    claims: USER_CLAIMS,
     userId: 'integ-user' as NonEmpty,
     principalId: randomUUID() as Uuid,
     authenticatedBy: 'integ-test' as NonEmpty,
@@ -287,7 +305,6 @@ async function makeCoordinator(tables: LexiconTablesV1): Promise<CoordinatorHarn
         nowIso: () => nowIso(),
       }),
     agentRegistry: REGISTRY,
-    capabilityCeiling: [],
     maxSplitDepth: 1,
   };
 

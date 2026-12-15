@@ -198,6 +198,23 @@ function makeManifest(orchestratorActorId: Uuid): OrchestratorManifestRecord {
   } as OrchestratorManifestRecord;
 }
 
+// The user's ceiling for these runs: read and write warehouse inventory on
+// the warehouse system (outline §B line 277; carried by the request's
+// claims, outline §6.1 step 6 line 915).
+const WAREHOUSE_USER_CLAIMS: WorkspaceRunRequest['claims'] = {
+  principalIdentity: 'principal-1' as NonEmpty,
+  roleAssignments: [],
+  capabilityCeilings: [
+    {
+      allowedSystems: ['warehouse'],
+      allowedCapabilities: ['read:warehouse:inventory', 'write:warehouse:inventory'],
+      maxRiskTier: 'medium',
+    },
+  ],
+  environmentContext: 'reference',
+  actorClass: 'HUMAN',
+};
+
 function makeAgent(agentId: Uuid): AgentCapabilityEntry {
   return {
     agentId,
@@ -423,10 +440,6 @@ describe('multi-node slot-binding loop (end-to-end)', () => {
         ],
       }),
       agentRegistry: registry,
-      capabilityCeiling: [
-        'read:warehouse:inventory' as NonEmpty,
-        'write:warehouse:inventory' as NonEmpty,
-      ],
       maxSplitDepth: 10,
     };
 
@@ -438,6 +451,7 @@ describe('multi-node slot-binding loop (end-to-end)', () => {
 
     const request: WorkspaceRunRequest = {
       runId,
+      claims: WAREHOUSE_USER_CLAIMS,
       userId: 'user-1' as NonEmpty,
       principalId,
       authenticatedBy: 'ref-identity' as NonEmpty,
@@ -636,10 +650,6 @@ describe('multi-node slot-binding loop (end-to-end)', () => {
         ],
       }),
       agentRegistry: registry,
-      capabilityCeiling: [
-        'read:warehouse:inventory' as NonEmpty,
-        'write:warehouse:inventory' as NonEmpty,
-      ],
       maxSplitDepth: 10,
     };
 
@@ -650,6 +660,7 @@ describe('multi-node slot-binding loop (end-to-end)', () => {
     );
     const request: WorkspaceRunRequest = {
       runId,
+      claims: WAREHOUSE_USER_CLAIMS,
       userId: 'user-1' as NonEmpty,
       principalId,
       authenticatedBy: 'ref-identity' as NonEmpty,

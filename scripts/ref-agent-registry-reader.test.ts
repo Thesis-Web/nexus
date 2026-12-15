@@ -43,9 +43,20 @@ describe('ActorRegistryAgentReader', () => {
     expect((await reader.getById(SALES))?.allowedSystems).toEqual(['sales-finance']);
     const found = await reader.findByCapability('search:data' as NonEmpty);
     expect(found.map(a => [a.agentId, a.allowedSystems])).toEqual([[SALES, ['sales-finance']]]);
-    expect((await reader.listVisible(['*' as NonEmpty]))[0]?.allowedSystems).toEqual([
+    expect((await reader.listVisible(['search:data' as NonEmpty]))[0]?.allowedSystems).toEqual([
       'sales-finance',
     ]);
+  });
+
+  // Outline line 137 (fail-closed), §B line 277 (the ceiling caps what may
+  // be planned): no wildcard opens the catalog, and an empty ceiling shows
+  // no agent.
+  it('gives a wildcard ceiling no meaning: "*" shows no agent', async () => {
+    expect(await reader.listVisible(['*' as NonEmpty])).toEqual([]);
+  });
+
+  it('an empty ceiling shows no agent', async () => {
+    expect(await reader.listVisible([])).toEqual([]);
   });
 
   it('never offers a person as an agent', async () => {

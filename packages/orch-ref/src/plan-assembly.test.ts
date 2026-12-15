@@ -104,20 +104,23 @@ function mockRegistry(agents: AgentCapabilityEntry[]): AgentRegistryReader {
       return agents.find(a => a.agentId === id) ?? null;
     },
     async listVisible(ceiling: NonEmpty[]): Promise<AgentCapabilityEntry[]> {
-      if (ceiling.length === 0) return agents;
       return agents.filter(a => a.capabilities.some(c => ceiling.includes(c)));
     },
   };
 }
 
+// The test user's ceiling defaults to what the test agents hold, on the
+// systems they list (outline §B line 277). Pass a ceiling to narrow it; an
+// empty ceiling admits nothing (outline line 137).
 function makeContext(
   agents: AgentCapabilityEntry[],
-  ceiling: string[] = [],
+  ceiling: string[] = [...new Set(agents.flatMap(a => a.capabilities))],
   maxSplitDepth = 10
 ): PlannerContext {
   return {
     registry: mockRegistry(agents),
     capabilityCeiling: ceiling as NonEmpty[],
+    allowedSystems: [...new Set(agents.flatMap(a => a.allowedSystems))],
     maxSplitDepth,
   };
 }
@@ -412,9 +415,17 @@ describe('plan-assembly.validateConditionSpec — EdgeHint normalization', () =>
 // ─── isVisible ───
 
 describe('plan-assembly.isVisible — catalog ceiling filter', () => {
-  it('returns true when ceiling is empty (no filter)', () => {
+  // Outline line 137 "Every failure path is fail-closed"; line 277 the
+  // ceiling is the "cap on what orch can plan into this run". An empty
+  // cap admits nothing.
+  it('returns false when ceiling is empty (an empty cap admits nothing)', () => {
     const agent = makeAgent('a', ['cap-1']);
-    expect(isVisible(agent, [])).toBe(true);
+    expect(isVisible(agent, [])).toBe(false);
+  });
+
+  it('gives a wildcard no meaning: "*" admits only an agent holding a capability named "*"', () => {
+    const agent = makeAgent('a', ['cap-1']);
+    expect(isVisible(agent, ['*' as NonEmpty])).toBe(false);
   });
 
   it('returns true when agent has at least one ceiling capability', () => {
@@ -670,7 +681,7 @@ describe('plan-assembly.planFromSubTasks — multi-node sub-task DAG', () => {
         },
       ],
     });
-    const result = await planFromSubTasks(req, makeContext(agents, [], 3), deps());
+    const result = await planFromSubTasks(req, makeContext(agents, undefined, 3), deps());
     expect(isPlan(result)).toBe(true);
     if (!isPlan(result)) return;
     expect(result.nodes).toHaveLength(3);
@@ -787,8 +798,12 @@ describe('plan-assembly.planFromSubTasks — multi-node sub-task DAG', () => {
         },
       ],
     });
-    const result = await planFromSubTasks(req, makeContext(agents, [], 5), deps());
+    const result = await planFromSubTasks(req, makeContext(agents, undefined, 5), deps());
     expect(isRejection(result)).toBe(true);
+    if (isRejection(result)) {
+      expect(result.reason).toBe('malformed_request');
+      expect(result.reasonDetail).toMatch(/cycle/);
+    }
   });
 
   it('rejects when subTasks.length exceeds maxSplitDepth', async () => {
@@ -816,7 +831,7 @@ describe('plan-assembly.planFromSubTasks — multi-node sub-task DAG', () => {
       ],
       subTaskEdges: [],
     });
-    const result = await planFromSubTasks(req, makeContext(agents, [], 1), deps());
+    const result = await planFromSubTasks(req, makeContext(agents, undefined, 1), deps());
     expect(isRejection(result)).toBe(true);
     if (isRejection(result)) expect(result.reason).toBe('max_split_exceeded');
   });
@@ -901,7 +916,7 @@ describe('plan-assembly.planStandard — legacy selectedAgentIds path', () => {
     const req = normalRequest({
       selectedAgentIds: ['agent-1' as Uuid, 'agent-2' as Uuid, 'agent-3' as Uuid],
     });
-    const result = await planStandard(req, makeContext(agents, [], 2), deps());
+    const result = await planStandard(req, makeContext(agents, undefined, 2), deps());
     expect(isRejection(result)).toBe(true);
     if (isRejection(result)) expect(result.reason).toBe('max_split_exceeded');
   });

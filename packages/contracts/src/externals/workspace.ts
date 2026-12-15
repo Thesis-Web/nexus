@@ -17,6 +17,7 @@
 // - Final response acceptance path must verify compile-return auth before user display.
 
 import type { Uuid, IsoTimestamp, Sha256Hex, NonEmpty } from '../types/index.js';
+import type { IdentityClaims } from '../interfaces/index.js';
 import type { DenialCode } from '../constants/index.js';
 import type { CompileReturnRequest } from './compile-return.js';
 import type { SubTaskDecl, SubTaskEdgeHint } from './planner.js';
@@ -36,6 +37,18 @@ export interface WorkspaceRunRequest {
   selectedAgentIds: Uuid[];
   workspaceSocketId: NonEmpty;
   planCheckbackRequested: boolean;
+  /**
+   * The user's claims envelope, resolved by the server from the signed-in
+   * session through the identity provider; never taken from the request
+   * body. The orchestrator plans only inside its capability ceilings.
+   * Outline §D line 338 ("Accept WorkspaceRunRequest (prompt + files +
+   * claims + …)"), §6.1 step 6 line 915 ("Orch reads claims"), §B line 277
+   * (the ceiling caps what the orch can plan into this run); shape per
+   * engineering spec §10.2. The outline outranks the DRAFT
+   * AMEND-spec-nexus-infra-externals-v0-2-5 F-03, which kept claims out.
+   * Claims are not tokens: no raw IAM/OAuth token is ever copied here.
+   */
+  claims: IdentityClaims;
   /**
    * User's model preference from the workspace dropdown — the endpointId the
    * user selected (e.g., "ollama-jameshp"). null when the user chose the

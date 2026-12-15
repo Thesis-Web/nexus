@@ -252,8 +252,10 @@ export function validateConditionSpec(
 
 // ─── Visibility check — catalog visibility only [blueprint-K §11.7.1] ───
 
+// The ceiling is the cap on what the orchestrator can plan into this run
+// (outline §B line 277). An empty cap admits nothing (outline line 137,
+// fail-closed).
 export function isVisible(agent: AgentCapabilityEntry, ceiling: NonEmpty[]): boolean {
-  if (ceiling.length === 0) return true;
   return agent.capabilities.some(cap => ceiling.includes(cap));
 }
 

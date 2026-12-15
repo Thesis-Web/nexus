@@ -294,7 +294,17 @@ export interface SubTaskEdgeHint {
 
 export interface PlannerContext {
   registry: AgentRegistryReader;
+  /**
+   * The capabilities the user may have planned into THIS run: their
+   * claims' capability ceiling (outline §B line 277; engineering spec
+   * §10.2 `CapabilityCeiling.allowedCapabilities`). Empty admits nothing.
+   */
   capabilityCeiling: NonEmpty[];
+  /**
+   * The target systems the user may have planned into THIS run
+   * (`CapabilityCeiling.allowedSystems`). Empty admits no system.
+   */
+  allowedSystems: NonEmpty[];
   maxSplitDepth: number;
 }
 

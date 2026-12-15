@@ -680,6 +680,14 @@ export function registerWorkspaceRoutes(app: Express, deps: Partial<WorkspaceRou
       // §5.5 Principal binding (T8-F02): server-resolved, never body-supplied
       const principalId = res.locals['principalId'] as string;
       const actorId = res.locals['actorId'] as string;
+      // The claims the auth middleware re-resolved for this request (§5.3
+      // step 6). They travel with the run so the orchestrator plans inside
+      // the user's ceiling (outline §D line 338, §6.1 step 6 line 915).
+      const claims = res.locals['claims'] as IdentityClaims | undefined;
+      if (!claims) {
+        res.status(403).json({ ok: false, error: 'Identity resolution failed' });
+        return;
+      }
 
       // AMEND-nexus-planner-chat-tier-v0-2-0.md §3.6 (Arc 1 fixup) — workspace
       // selection. Operator may target a specific workspace by socketId
@@ -962,6 +970,7 @@ export function registerWorkspaceRoutes(app: Express, deps: Partial<WorkspaceRou
       // to NVG without re-reading from the blob store.
       const request: WorkspaceRunRequest = {
         runId,
+        claims,
         userId: actorId as NonEmpty,
         principalId: principalId as Uuid,
         authenticatedBy: deps.identityProvider.providerType as NonEmpty,

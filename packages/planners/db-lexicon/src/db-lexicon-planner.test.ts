@@ -99,9 +99,23 @@ const TEST_REGISTRY: AgentRegistryReader = {
   },
 };
 
+/**
+ * The test user's ceiling (outline §B line 277): they may plan what the
+ * test agents hold, on the systems the test agents list. Explicit, never
+ * empty-means-everything.
+ */
+function ceilingOf(
+  agents: readonly AgentCapabilityEntry[]
+): Pick<PlannerContext, 'capabilityCeiling' | 'allowedSystems'> {
+  return {
+    capabilityCeiling: [...new Set(agents.flatMap(a => a.capabilities))],
+    allowedSystems: [...new Set(agents.flatMap(a => a.allowedSystems))],
+  };
+}
+
 const TEST_CONTEXT: PlannerContext = {
   registry: TEST_REGISTRY,
-  capabilityCeiling: [],
+  ...ceilingOf(ALL_AGENTS),
   maxSplitDepth: 3,
 };
 
@@ -379,7 +393,7 @@ function contextOf(agents: AgentCapabilityEntry[]): PlannerContext {
         return agents;
       },
     },
-    capabilityCeiling: [],
+    ...ceilingOf(agents),
     maxSplitDepth: 3,
   };
 }
@@ -601,7 +615,7 @@ const CHAT_REGISTRY: AgentRegistryReader = {
 
 const CHAT_CONTEXT: PlannerContext = {
   registry: CHAT_REGISTRY,
-  capabilityCeiling: [],
+  ...ceilingOf(ALL_AGENTS_WITH_CHAT),
   maxSplitDepth: 3,
 };
 
@@ -700,6 +714,7 @@ describe('DbLexiconTransformerPlanner — Branch 0 chat tier', () => {
     const ceilingContext: PlannerContext = {
       registry: CHAT_REGISTRY,
       capabilityCeiling: ['read:record:single' as NonEmpty],
+      allowedSystems: ['stub' as NonEmpty],
       maxSplitDepth: 3,
     };
     const result = await planner.plan(request, ceilingContext);
@@ -707,6 +722,21 @@ describe('DbLexiconTransformerPlanner — Branch 0 chat tier', () => {
     const rejection = result as PlanRejection;
     expect(rejection.reason).toBe('capability_outside_ceiling');
     expect(planner.getLastRejectionCheckback()).toBeNull();
+  });
+
+  // Outline §B line 277 + line 137: an empty ceiling admits nothing; it is
+  // never "no filter".
+  it('CHAT-06b: an empty capabilityCeiling → capability_outside_ceiling', async () => {
+    const request = baseChatRequest();
+    const emptyCeiling: PlannerContext = {
+      registry: CHAT_REGISTRY,
+      capabilityCeiling: [],
+      allowedSystems: [],
+      maxSplitDepth: 3,
+    };
+    const result = await planner.plan(request, emptyCeiling);
+    expect('rejected' in result).toBe(true);
+    expect((result as PlanRejection).reason).toBe('capability_outside_ceiling');
   });
 
   it('CHAT-07: trace shape — lexicalMatches empty, candidateIntents empty, selectedTemplate null', async () => {

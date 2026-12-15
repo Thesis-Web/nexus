@@ -135,9 +135,30 @@ function makeManifest(): OrchestratorManifestRecord {
   } as OrchestratorManifestRecord;
 }
 
-function makeRequest(agentIds: Uuid[]): WorkspaceRunRequest {
+// The test user's ceiling admits what the test agent holds: capability
+// 'default' on system 'stub' (outline §B line 277).
+function makeClaims(
+  capabilities: string[] = ['default'],
+  systems: string[] = ['stub']
+): WorkspaceRunRequest['claims'] {
+  return {
+    principalIdentity: 'principal-1' as NonEmpty,
+    roleAssignments: [],
+    capabilityCeilings: [
+      { allowedSystems: systems, allowedCapabilities: capabilities, maxRiskTier: 'medium' },
+    ],
+    environmentContext: 'development',
+    actorClass: 'HUMAN',
+  };
+}
+
+function makeRequest(
+  agentIds: Uuid[],
+  claims: WorkspaceRunRequest['claims'] = makeClaims()
+): WorkspaceRunRequest {
   const runId = uuid();
   return {
+    claims,
     runId,
     userId: 'user-1' as NonEmpty,
     principalId: uuid(),
@@ -250,7 +271,6 @@ function buildCoordinatorDeps(
         preferredEndpointId: request.preferredEndpointId,
       })),
     agentRegistry: overrides.agentRegistry ?? registry,
-    capabilityCeiling: overrides.capabilityCeiling ?? [],
     maxSplitDepth: overrides.maxSplitDepth ?? 10,
   };
 }
@@ -451,6 +471,17 @@ describe('ORCH-17: Two-level replacement', () => {
             declaredRiskHint: EVIDENCE_SENTINEL,
             expectedOutputSlots: ['default' as NonEmpty],
             timeoutMs: 30000,
+            // An NXS step names what it runs, inside the test user's
+            // ceiling (capability 'default' on 'stub').
+            actionTemplate: {
+              capability: 'default' as NonEmpty,
+              target: {
+                system: 'stub' as NonEmpty,
+                resourceType: 'record' as NonEmpty,
+                resourceScope: 'single' as NonEmpty,
+              },
+              rawPayload: {},
+            },
           },
         ];
         const planId = uuid();
@@ -681,5 +712,93 @@ describe('HL#4 canonical event names', () => {
     expect(eventTypes, 'orch must not write run_closed').not.toContain('run_closed');
     expect(terminal).not.toBeNull();
     expect(terminal!.kind).toBe('user_cancelled_plan');
+  });
+});
+
+// ─── The orchestrator plans inside the user's ceiling ───
+// Outline §6.1 step 6 line 915 ("Orch reads claims"), §B line 277 (the
+// ceiling caps what the orch can plan into this run), line 137 (fail-closed).
+
+describe('the orchestrator plans inside the user ceiling carried by the request', () => {
+  it('hands the planner the user ceiling from the request claims, not a fixed list', async () => {
+    const agentId = uuid();
+    const seen: PlannerContext[] = [];
+    const inner = new StubPlanner(computeDigest, orchestratorActorId);
+    const spy: Planner = {
+      plannerType: inner.plannerType,
+      plannerVersion: inner.plannerVersion,
+      plan: async (req, ctx) => {
+        seen.push(ctx);
+        return inner.plan(req, ctx);
+      },
+    };
+    const deps = buildCoordinatorDeps({ planner: spy }, [makeAgent(agentId)]);
+    const coordinator = new RefRunCoordinator(makeManifest(), deps, orchestratorActorId);
+    const orch = new RefOrchestrator('ref-orch-v1' as NonEmpty, '1.0.0' as NonEmpty, coordinator);
+
+    await orch.dispatch(makeRequest([agentId], makeClaims(['default', 'search:data'], ['stub'])));
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.capabilityCeiling).toEqual(['default', 'search:data']);
+    expect(seen[0]!.allowedSystems).toEqual(['stub']);
+  });
+
+  it('refuses before anything runs when the plan puts an agent outside the user ceiling', async () => {
+    const agentId = uuid();
+    const ledger = makeLedgerWriter();
+    const dispatch = vi.fn(
+      async (): Promise<NodeDispatchResult> => ({
+        success: true,
+        completionMetadata: { result: 'ok' },
+        failureReason: null,
+        governanceDenied: false,
+      })
+    );
+    // The planner places the agent without looking at the ceiling, as a
+    // caller-sent plan would. The orchestrator's own check must stop it.
+    const blind: Planner = {
+      plannerType: 'blind' as NonEmpty,
+      plannerVersion: '0.0.0' as NonEmpty,
+      plan: (req, ctx) =>
+        new StubPlanner(computeDigest, orchestratorActorId).plan(req, {
+          ...ctx,
+          capabilityCeiling: ['default' as NonEmpty],
+        }),
+    };
+    const deps = buildCoordinatorDeps(
+      { planner: blind, runLedgerWriter: ledger, dispatchToGovernance: dispatch },
+      [makeAgent(agentId)]
+    );
+    const coordinator = new RefRunCoordinator(makeManifest(), deps, orchestratorActorId);
+    const orch = new RefOrchestrator('ref-orch-v1' as NonEmpty, '1.0.0' as NonEmpty, coordinator);
+
+    // The user may plan only 'search:data'; the agent holds only 'default'.
+    const { terminal } = await orch.dispatch(makeRequest([agentId], makeClaims(['search:data'])));
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(deps.triggerCompile).not.toHaveBeenCalled();
+    const eventTypes = ledger.events.map(e => e.eventType);
+    expect(eventTypes).toContain('planner_infeasible');
+    // HL#4: the run stays open and the user gets a callback.
+    expect(eventTypes).toContain('plan_checkback_required');
+    expect(eventTypes).not.toContain('plan_created');
+    const infeasible = ledger.events.find(e => e.eventType === 'planner_infeasible');
+    expect(infeasible?.detail).toMatchObject({ reason: 'capability_outside_ceiling' });
+    expect(terminal?.kind).toBe('planner_infeasible');
+  });
+
+  it('a user whose claims carry no ceiling gets no plan at all', async () => {
+    const agentId = uuid();
+    const ledger = makeLedgerWriter();
+    const deps = buildCoordinatorDeps({ runLedgerWriter: ledger }, [makeAgent(agentId)]);
+    const coordinator = new RefRunCoordinator(makeManifest(), deps, orchestratorActorId);
+    const orch = new RefOrchestrator('ref-orch-v1' as NonEmpty, '1.0.0' as NonEmpty, coordinator);
+
+    const noCeiling = { ...makeClaims(), capabilityCeilings: [] };
+    const { terminal } = await orch.dispatch(makeRequest([agentId], noCeiling));
+
+    expect(deps.dispatchToGovernance).not.toHaveBeenCalled();
+    expect(terminal?.kind).toBe('planner_infeasible');
+    expect(ledger.events.map(e => e.eventType)).not.toContain('plan_created');
   });
 });

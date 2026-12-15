@@ -91,7 +91,7 @@ import type {
   RunTypeKind,
   OctLevel,
 } from '@nexus/contracts';
-import { nowIso, CAPABILITY_IDS, FINAL_OUTCOME, OCT_LEVEL } from '@nexus/contracts';
+import { nowIso, FINAL_OUTCOME, OCT_LEVEL } from '@nexus/contracts';
 import { aggregatePayloadLabels, resolveAggregatedProvenance } from '@nexus/runtime-utils';
 import { bootstrap, bootstrapWorkspace, type BootstrapResult } from './nexus-bootstrap.js';
 import { ActorRegistryAgentReader } from './ref-agent-registry-reader.js';
@@ -2192,12 +2192,9 @@ const program = createCli({
         sendPlanCheckback,
         buildPlannerRequest,
         agentRegistry,
-        // Orchestrator capability ceiling = the canonical capability taxonomy
-        // (§12.4). Wildcards are not accepted here — the planner's visibility
-        // check requires concrete capability strings, and a wildcard placeholder
-        // would silently filter every agent out. Adding a new capability to
-        // CAPABILITY_IDS automatically widens the ceiling on the next boot.
-        capabilityCeiling: Object.values(CAPABILITY_IDS) as NonEmpty[],
+        // No boot-wide ceiling: each run is planned inside the user's own
+        // ceiling, carried by the request's claims (outline §B line 277,
+        // §6.1 step 6 line 915).
         maxSplitDepth: orchManifest.maxSplitDepth,
       },
       orchManifest.orchestratorActorId

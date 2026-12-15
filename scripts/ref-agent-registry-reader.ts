@@ -70,9 +70,9 @@ export class ActorRegistryAgentReader implements AgentRegistryReader {
     return all
       .filter(a => isAgentClass(a.actorClass) && (a.enabled ?? true))
       .filter(a => {
-        // Agent is visible if at least one of its capabilities is within the ceiling.
-        // Wildcard '*' in ceiling means all capabilities visible.
-        if (capabilityCeiling.includes('*' as NonEmpty)) return true;
+        // Visible only if one of its capabilities is inside the user's
+        // ceiling (outline §B line 277). No wildcard; an empty ceiling shows
+        // no agent (outline line 137, fail-closed).
         const caps = a.allowedCapabilities ?? [];
         return caps.some(c => capabilityCeiling.includes(c as NonEmpty));
       })

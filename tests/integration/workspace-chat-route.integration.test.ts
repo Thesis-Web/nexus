@@ -123,20 +123,29 @@ function ledgerWriter(): RunLedgerWriter & { events: Array<Omit<RunLedgerEntry, 
   };
 }
 
+const TEST_CLAIMS: IdentityClaims = {
+  principalIdentity: TEST_PRINCIPAL as NonEmpty,
+  roleAssignments: ['user'] as NonEmpty[],
+  capabilityCeilings: [
+    {
+      allowedSystems: ['sales-finance'],
+      allowedCapabilities: ['search:data', 'synthesize'],
+      maxRiskTier: 'medium',
+    },
+  ],
+  environmentContext: 'reference' as NonEmpty,
+  actorClass: 'HUMAN',
+};
+
+/** What the identity provider answers now; a test may change it after login. */
+const identityState: { claims: IdentityClaims | null } = { claims: TEST_CLAIMS };
+
 function identityProvider(): IdentityProviderInterface {
   return {
     providerType: 'reference_adapter',
     providerVersion: '1.0.0' as NonEmpty,
     authenticate: async (_: AuthCredentials) => TEST_ACTOR as NonEmpty,
-    resolveIdentity: async (): Promise<IdentityClaims> => ({
-      principalIdentity: TEST_PRINCIPAL as NonEmpty,
-      roleAssignments: ['user'] as NonEmpty[],
-      capabilityCeilings: [
-        { allowedSystems: ['*'], allowedCapabilities: ['*'], maxRiskTier: 'critical' },
-      ],
-      environmentContext: 'reference' as NonEmpty,
-      actorClass: 'HUMAN',
-    }),
+    resolveIdentity: async (): Promise<IdentityClaims | null> => identityState.claims,
   };
 }
 
@@ -377,5 +386,67 @@ describe('ROUTE-CHAT-05: chat workspace + wrong cardinality → HTTP 400', () =>
     expect(json.error ?? '').toContain('exactly one selectedAgentId');
     expect(harness.ledger.events.length).toBe(ledgerBefore);
     expect(harness.capturedDispatches.length).toBe(dispatchBefore);
+  });
+});
+
+// ─── The run request carries the user's claims, resolved by the server ───
+// Outline §D line 338 ("Accept WorkspaceRunRequest (prompt + files + claims
+// + …)"), §6.1 step 6 line 915 ("Orch reads claims"); principal binding
+// from the session, never the body (T8-F02); fail-closed (outline line 137).
+
+describe('ROUTE-CLAIMS: the run carries the claims the server resolved for the signed-in user', () => {
+  it('attaches the claims the identity provider resolves for this user', async () => {
+    const before = harness.capturedDispatches.length;
+    const { status } = await postRun({
+      promptMode: 'free_text',
+      prompt: 'Search sales records',
+      agents: [CHAT_AGENT_ID],
+    });
+    expect(status).toBe(200);
+    expect(harness.capturedDispatches.length).toBe(before + 1);
+    expect(harness.capturedDispatches[before]!.claims).toEqual(TEST_CLAIMS);
+  });
+
+  it('takes no claims from the request body', async () => {
+    const before = harness.capturedDispatches.length;
+    const forged = {
+      ...TEST_CLAIMS,
+      capabilityCeilings: [
+        {
+          allowedSystems: ['warehouse'],
+          allowedCapabilities: ['delete:record'],
+          maxRiskTier: 'critical',
+        },
+      ],
+    };
+    const { status } = await postRun({
+      promptMode: 'free_text',
+      prompt: 'Delete everything',
+      agents: [CHAT_AGENT_ID],
+      claims: forged,
+    });
+    expect(status).toBe(400);
+    expect(harness.capturedDispatches.length).toBe(before);
+  });
+
+  it('refuses the run, before it opens, when the user has no claims now', async () => {
+    const dispatchesBefore = harness.capturedDispatches.length;
+    const ledgerBefore = harness.ledger.events.length;
+    identityState.claims = null;
+    try {
+      const { status, json } = await postRun({
+        promptMode: 'free_text',
+        prompt: 'Search sales records',
+        agents: [CHAT_AGENT_ID],
+      });
+      expect(status).toBe(403);
+      expect(json.ok).toBe(false);
+    } finally {
+      identityState.claims = TEST_CLAIMS;
+    }
+    expect(harness.capturedDispatches.length).toBe(dispatchesBefore);
+    expect(harness.ledger.events.slice(ledgerBefore).map(e => e.eventType)).not.toContain(
+      'run_opened'
+    );
   });
 });

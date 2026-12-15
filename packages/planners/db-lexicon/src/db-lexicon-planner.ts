@@ -313,8 +313,9 @@ export class DbLexiconTransformerPlanner
     //    3-style checkback fires when missing.
     if (!agent.capabilities.includes(synthesize)) {
       const candidates = await context.registry.findByCapability(synthesize);
-      const ceilingOk =
-        context.capabilityCeiling.length === 0 || context.capabilityCeiling.includes(synthesize);
+      // The user's ceiling caps what may be planned (outline §B line 277);
+      // an empty ceiling admits nothing (outline line 137).
+      const ceilingOk = context.capabilityCeiling.includes(synthesize);
       const alternatives = ceilingOk
         ? candidates.filter(a => a.enabled).filter(a => a.agentId !== agent.agentId)
         : [];
@@ -352,9 +353,9 @@ export class DbLexiconTransformerPlanner
       return rejection;
     }
 
-    // 4. Capability ceiling check — only fires when ceiling is non-empty.
-    //    Empty ceiling = no filter (isVisible convention from plan-assembly).
-    if (context.capabilityCeiling.length > 0 && !context.capabilityCeiling.includes(synthesize)) {
+    // 4. Capability ceiling check — the user's ceiling must hold
+    //    'synthesize'; an empty ceiling admits nothing (outline line 137).
+    if (!context.capabilityCeiling.includes(synthesize)) {
       const rejection = reject(
         'capability_outside_ceiling',
         `chat tier requires 'synthesize' but it is not in workspace capability ceiling`

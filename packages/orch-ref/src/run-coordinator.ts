@@ -41,6 +41,8 @@ import { EVIDENCE_SENTINEL, nowIso } from '@nexus/contracts';
 import type { DagExecutor, DagExecutionResult, NodeDispatchResult } from './dag-executor.js';
 import { classifyDagCompletion } from './dag-executor.js';
 import { validateExecutionPlan } from './validate-plan.js';
+import { runCeilingFromClaims } from './run-ceiling.js';
+import { checkPlanWithinCeiling } from './plan-ceiling-check.js';
 import { evaluateCondition } from './condition-evaluator.js';
 
 // ─── DelegationScope — orch-ref internal [§7.1, HOLE-ORCH-002] ───
@@ -88,7 +90,6 @@ export interface RunCoordinatorDeps {
   sendPlanCheckback: (preview: OrchestratorPlanPreview) => Promise<boolean>;
   buildPlannerRequest: (request: WorkspaceRunRequest) => PlannerRequest;
   agentRegistry: AgentRegistryReader;
-  capabilityCeiling: NonEmpty[];
   maxSplitDepth: number;
 }
 
@@ -191,10 +192,14 @@ export class RefRunCoordinator implements RunCoordinator {
     // 1. Build visibility-safe planner request
     const plannerRequest = deps.buildPlannerRequest(request);
 
-    // 2. Invoke planner [blueprint-K §11.4.2]
+    // 2. Invoke planner [blueprint-K §11.4.2] inside the user's ceiling for
+    // this run, read from the request's claims (outline §6.1 step 6 line
+    // 915, §B line 277). Empty admits nothing (outline line 137).
+    const ceiling = runCeilingFromClaims(request.claims);
     const plannerContext: PlannerContext = {
       registry: deps.agentRegistry,
-      capabilityCeiling: deps.capabilityCeiling,
+      capabilityCeiling: ceiling.capabilities,
+      allowedSystems: ceiling.systems,
       maxSplitDepth: deps.maxSplitDepth,
     };
     const planResult = await deps.planner.plan(plannerRequest, plannerContext);
@@ -353,6 +358,35 @@ export class RefRunCoordinator implements RunCoordinator {
           suggestedAlternatives: [],
         }),
         terminal: { kind: 'planner_infeasible', reason: 'malformed_request' as NonEmpty },
+      };
+    }
+
+    // 2c. Every node inside the user's ceiling and inside its agent, before
+    // anything runs, whatever produced the plan (Hard Law #5; outline §B
+    // line 277; owner ruling 2026-12-14: a caller's node passes through
+    // only if it meets the permissions of that user and that agent).
+    const within = await checkPlanWithinCeiling(plan, ceiling, deps.agentRegistry);
+    if (!within.ok) {
+      await this.writeLedger(request.runId, 'planner_infeasible', {
+        reason: within.reason,
+        reasonDetail: within.detail,
+        nodeKey: within.nodeKey,
+        suggestedCount: 0,
+      });
+      // HL#4: the run stays open and the user gets a callback.
+      await this.writeLedger(request.runId, 'plan_checkback_required', {
+        reason: within.reason,
+        reasonDetail: within.detail,
+        suggestedCount: 0,
+      });
+      return {
+        preview: this.planPreviewFromRejection(request, {
+          rejected: true,
+          reason: within.reason,
+          reasonDetail: within.detail,
+          suggestedAlternatives: [],
+        }),
+        terminal: { kind: 'planner_infeasible', reason: within.reason as NonEmpty },
       };
     }
 
