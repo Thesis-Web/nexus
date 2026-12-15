@@ -32,6 +32,7 @@ import * as http from 'http';
 import * as net from 'net';
 import * as crypto from 'crypto';
 import yaml from 'js-yaml';
+import { checkWorkspaceStaticOrder } from './gates/workspace-static-order.js';
 
 // ---------------------------------------------------------------------------
 // Spec-governed constants — §12.1
@@ -1187,19 +1188,21 @@ async function main(): Promise<void> {
   // §10 gate 3: static after API, SPA fallback last
   stepLog('WS-03 workspace-static-order gate');
   {
-    const serverFile = path.join('packages', 'interfaces', 'api', 'src', 'server.ts');
+    // Since 5117449 the static handler and the fallback live in
+    // page-routes.ts (registerSpaFallback), called from server.ts after the
+    // API routes; the check reads both (scripts/gates/workspace-static-order.ts).
+    const apiSrc = path.join('packages', 'interfaces', 'api', 'src');
+    const serverFile = path.join(apiSrc, 'server.ts');
+    const pagesFile = path.join(apiSrc, 'page-routes.ts');
     if (!fs.existsSync(serverFile)) fail('WS-03: server.ts not found');
-    const src = fs.readFileSync(serverFile, 'utf-8');
-    const regIdx = src.indexOf('registerAllRoutes');
-    const staticIdx = src.indexOf('express.static');
-    const spaIdx = src.indexOf("app.get('*'");
-    if (staticIdx < 0) fail('WS-03: express.static not found in server.ts');
-    if (spaIdx < 0) fail('WS-03: SPA fallback route not found in server.ts');
-    if (regIdx < 0) fail('WS-03: registerAllRoutes not found in server.ts');
-    if (staticIdx < regIdx) fail('WS-03: static serving registered BEFORE API routes');
-    if (spaIdx < staticIdx) fail('WS-03: SPA fallback before static serving');
+    if (!fs.existsSync(pagesFile)) fail('WS-03: page-routes.ts not found');
+    const violations = checkWorkspaceStaticOrder(
+      fs.readFileSync(serverFile, 'utf-8'),
+      fs.readFileSync(pagesFile, 'utf-8')
+    );
+    if (violations.length > 0) fail(`WS-03: ${violations.join('; ')}`);
   }
-  pass('static after API, SPA fallback last');
+  pass('page addresses, then API, then static, SPA fallback last');
 
   // Step 64: WS-04 workspace-auth-split gate
   // §10 gate 4: JWT for /workspace (except login), admin for /admin
