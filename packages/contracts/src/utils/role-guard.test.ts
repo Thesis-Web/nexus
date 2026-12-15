@@ -32,7 +32,7 @@ describe('ROLE_CATALOG', () => {
 
   it('does not offer the legacy alias or an invented role', () => {
     expect(isCatalogRole('admin')).toBe(false);
-    expect(isCatalogRole('superuser')).toBe(false);
+    expect(isCatalogRole('auditor')).toBe(false);
   });
 });
 

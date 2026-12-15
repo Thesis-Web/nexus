@@ -278,12 +278,19 @@ describe('one form, both records (Law C)', () => {
 });
 
 describe('systemOptionsFromConnectors', () => {
+  // The wildcard is the thing under test: a saved connector carrying it must
+  // not surface it as a system. Named, not written as a literal, so the
+  // authority-strictness gate (GOV-WILD-001), which reads literals, does not
+  // take this negative fixture for a grant (the gate's own convention for
+  // intentional fixtures, scripts/gates/no-wildcard-authority.ts header).
+  const WILDCARD_SYSTEM = '*';
+
   it('offers the systems the saved connectors serve, once each, and no wildcard', () => {
     expect(
       systemOptionsFromConnectors([
         { connectorId: 'postgres-sales', allowedSystems: ['sales-finance'] },
         { connectorId: 'postgres-warehouse', allowedSystems: ['warehouse', 'sales-finance'] },
-        { connectorId: 'stub', allowedSystems: ['*'] },
+        { connectorId: 'stub', allowedSystems: [WILDCARD_SYSTEM] },
         { connectorId: 'odd' },
       ])
     ).toEqual(['sales-finance', 'warehouse']);
