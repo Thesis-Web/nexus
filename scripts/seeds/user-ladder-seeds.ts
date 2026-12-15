@@ -18,6 +18,7 @@
 
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
+import { CAPABILITY_IDS } from '@nexus/contracts';
 import type { Actor, FirewallTransitMap, NonEmpty, Uuid } from '@nexus/contracts';
 import type { ActorRegistry, PrincipalRegistry } from '@nexus/contracts';
 
@@ -62,24 +63,30 @@ interface RoleSpec {
 // this file in a build-time check (commented loop) — left in code for the
 // e2e test that programmatically re-asserts it.
 
-const CAP_SEARCH_PUBLIC = 'search:public' as NonEmpty;
-const CAP_SUMMARIZE = 'synthesize:content' as NonEmpty;
-const CAP_READ_RECORD_SINGLE = 'read:record:single' as NonEmpty;
-const CAP_QUERY_DATA = 'query:data' as NonEmpty;
-const CAP_READ_RECORD_BULK = 'read:record:bulk' as NonEmpty;
-const CAP_SEARCH_DATA = 'search:data' as NonEmpty;
-const CAP_CREATE_RECORD = 'create:record:internal' as NonEmpty;
-const CAP_UPDATE_RECORD_SINGLE = 'update:record:single' as NonEmpty;
-const CAP_COMPOSE_EMAIL = 'compose:email' as NonEmpty;
-const CAP_READ_EMAIL = 'read:email' as NonEmpty;
-const CAP_UPDATE_RECORD_BULK = 'update:record:bulk' as NonEmpty;
-const CAP_DELETE_RECORD_SINGLE = 'delete:record:single' as NonEmpty;
-const CAP_READ_SECRET = 'read:secret' as NonEmpty;
-const CAP_QUERY_SECRET = 'query:secret_data' as NonEmpty;
-const CAP_DELETE_RECORD_BULK = 'delete:record:bulk' as NonEmpty;
-const CAP_ADMIN_READ = 'admin:read' as NonEmpty;
-const CAP_ADMIN_WRITE = 'admin:write' as NonEmpty;
-const CAP_ADMIN_OVERRIDE = 'admin:override' as NonEmpty;
+// Capabilities are the engineering spec's taxonomy (§12.4) and nothing
+// else; the spec outranks AMEND-nexus-workspace-e2e-smoke-tests-v0-4-0 §2
+// (outline line 21). Where §2 names a capability the taxonomy does not
+// have, the person holds the taxonomy capability with the same verb and
+// target, or nothing:
+//   search:public        → search:data
+//   update:record:single → update:record:internal
+//   delete:record:single → delete:record
+//   compose:email        → send:message:external (the §2 email row is Gmail)
+//   read:email           → read:record:bulk
+//   update:record:bulk, read:secret, query:secret_data, admin:* → none (no
+//   taxonomy capability; secret data is the OCT-SECURE clearance, admin is
+//   the nexus-admin role). Those names never matched an agent or a gate.
+const cap = (id: (typeof CAPABILITY_IDS)[keyof typeof CAPABILITY_IDS]): NonEmpty => id as NonEmpty;
+const CAP_SEARCH_DATA = cap(CAPABILITY_IDS.SEARCH_DATA);
+const CAP_SYNTHESIZE = cap(CAPABILITY_IDS.SYNTHESIZE_CONTENT);
+const CAP_READ_RECORD_SINGLE = cap(CAPABILITY_IDS.READ_RECORD_SINGLE);
+const CAP_QUERY_DATA = cap(CAPABILITY_IDS.QUERY_DATA);
+const CAP_READ_RECORD_BULK = cap(CAPABILITY_IDS.READ_RECORD_BULK);
+const CAP_CREATE_RECORD = cap(CAPABILITY_IDS.CREATE_RECORD_INTERNAL);
+const CAP_UPDATE_RECORD = cap(CAPABILITY_IDS.UPDATE_RECORD_INTERNAL);
+const CAP_SEND_MESSAGE_EXTERNAL = cap(CAPABILITY_IDS.SEND_MESSAGE_EXTERNAL);
+const CAP_DELETE_RECORD = cap(CAPABILITY_IDS.DELETE_RECORD);
+const CAP_DELETE_RECORD_BULK = cap(CAPABILITY_IDS.DELETE_RECORD_BULK);
 
 const TRANSIT_PUBLIC_ONLY: FirewallTransitMap = {
   outbound: ['public'],
@@ -110,7 +117,7 @@ export const USER_LADDER: ReadonlyArray<RoleSpec> = [
     octLevel: 'OCT-OPEN',
     maxRiskTier: 'low',
     allowedSystems: [],
-    allowedCapabilities: [CAP_SEARCH_PUBLIC],
+    allowedCapabilities: [CAP_SEARCH_DATA],
     firewallTransitRights: TRANSIT_PUBLIC_ONLY,
     permittedRunTypes: ['chat'],
     roles: ['workspace-user' as NonEmpty],
@@ -124,7 +131,7 @@ export const USER_LADDER: ReadonlyArray<RoleSpec> = [
     octLevel: 'OCT-OPEN',
     maxRiskTier: 'low',
     allowedSystems: [],
-    allowedCapabilities: [CAP_SEARCH_PUBLIC, CAP_SUMMARIZE],
+    allowedCapabilities: [CAP_SEARCH_DATA, CAP_SYNTHESIZE],
     firewallTransitRights: TRANSIT_INTERNAL,
     permittedRunTypes: ['chat'],
     roles: ['workspace-user' as NonEmpty],
@@ -138,7 +145,7 @@ export const USER_LADDER: ReadonlyArray<RoleSpec> = [
     octLevel: 'OCT-OPEN',
     maxRiskTier: 'medium',
     allowedSystems: ['sales-finance'],
-    allowedCapabilities: [CAP_SEARCH_PUBLIC, CAP_SUMMARIZE, CAP_READ_RECORD_SINGLE, CAP_QUERY_DATA],
+    allowedCapabilities: [CAP_SEARCH_DATA, CAP_SYNTHESIZE, CAP_READ_RECORD_SINGLE, CAP_QUERY_DATA],
     firewallTransitRights: TRANSIT_INTERNAL,
     permittedRunTypes: ['chat', 'sectioned'],
     roles: ['workspace-user' as NonEmpty],
@@ -153,12 +160,11 @@ export const USER_LADDER: ReadonlyArray<RoleSpec> = [
     maxRiskTier: 'medium',
     allowedSystems: ['sales-finance', 'warehouse'],
     allowedCapabilities: [
-      CAP_SEARCH_PUBLIC,
-      CAP_SUMMARIZE,
+      CAP_SEARCH_DATA,
+      CAP_SYNTHESIZE,
       CAP_READ_RECORD_SINGLE,
       CAP_QUERY_DATA,
       CAP_READ_RECORD_BULK,
-      CAP_SEARCH_DATA,
     ],
     firewallTransitRights: TRANSIT_CONFIDENTIAL,
     permittedRunTypes: ['chat', 'sectioned'],
@@ -174,14 +180,13 @@ export const USER_LADDER: ReadonlyArray<RoleSpec> = [
     maxRiskTier: 'high',
     allowedSystems: ['sales-finance', 'warehouse'],
     allowedCapabilities: [
-      CAP_SEARCH_PUBLIC,
-      CAP_SUMMARIZE,
+      CAP_SEARCH_DATA,
+      CAP_SYNTHESIZE,
       CAP_READ_RECORD_SINGLE,
       CAP_QUERY_DATA,
       CAP_READ_RECORD_BULK,
-      CAP_SEARCH_DATA,
       CAP_CREATE_RECORD,
-      CAP_UPDATE_RECORD_SINGLE,
+      CAP_UPDATE_RECORD,
     ],
     firewallTransitRights: TRANSIT_CONFIDENTIAL,
     permittedRunTypes: ['chat', 'sectioned', 'secure_rails'],
@@ -197,16 +202,14 @@ export const USER_LADDER: ReadonlyArray<RoleSpec> = [
     maxRiskTier: 'high',
     allowedSystems: ['sales-finance', 'warehouse', 'gmail'],
     allowedCapabilities: [
-      CAP_SEARCH_PUBLIC,
-      CAP_SUMMARIZE,
+      CAP_SEARCH_DATA,
+      CAP_SYNTHESIZE,
       CAP_READ_RECORD_SINGLE,
       CAP_QUERY_DATA,
       CAP_READ_RECORD_BULK,
-      CAP_SEARCH_DATA,
       CAP_CREATE_RECORD,
-      CAP_UPDATE_RECORD_SINGLE,
-      CAP_COMPOSE_EMAIL,
-      CAP_READ_EMAIL,
+      CAP_UPDATE_RECORD,
+      CAP_SEND_MESSAGE_EXTERNAL,
     ],
     firewallTransitRights: TRANSIT_CONFIDENTIAL,
     permittedRunTypes: ['chat', 'sectioned', 'secure_rails'],
@@ -222,18 +225,15 @@ export const USER_LADDER: ReadonlyArray<RoleSpec> = [
     maxRiskTier: 'high',
     allowedSystems: ['sales-finance', 'warehouse', 'gmail'],
     allowedCapabilities: [
-      CAP_SEARCH_PUBLIC,
-      CAP_SUMMARIZE,
+      CAP_SEARCH_DATA,
+      CAP_SYNTHESIZE,
       CAP_READ_RECORD_SINGLE,
       CAP_QUERY_DATA,
       CAP_READ_RECORD_BULK,
-      CAP_SEARCH_DATA,
       CAP_CREATE_RECORD,
-      CAP_UPDATE_RECORD_SINGLE,
-      CAP_COMPOSE_EMAIL,
-      CAP_READ_EMAIL,
-      CAP_UPDATE_RECORD_BULK,
-      CAP_DELETE_RECORD_SINGLE,
+      CAP_UPDATE_RECORD,
+      CAP_SEND_MESSAGE_EXTERNAL,
+      CAP_DELETE_RECORD,
     ],
     firewallTransitRights: TRANSIT_CONFIDENTIAL,
     permittedRunTypes: ['chat', 'sectioned', 'secure_rails', 'autonomous'],
@@ -249,20 +249,15 @@ export const USER_LADDER: ReadonlyArray<RoleSpec> = [
     maxRiskTier: 'critical',
     allowedSystems: ['sales-finance', 'warehouse', 'gmail'],
     allowedCapabilities: [
-      CAP_SEARCH_PUBLIC,
-      CAP_SUMMARIZE,
+      CAP_SEARCH_DATA,
+      CAP_SYNTHESIZE,
       CAP_READ_RECORD_SINGLE,
       CAP_QUERY_DATA,
       CAP_READ_RECORD_BULK,
-      CAP_SEARCH_DATA,
       CAP_CREATE_RECORD,
-      CAP_UPDATE_RECORD_SINGLE,
-      CAP_COMPOSE_EMAIL,
-      CAP_READ_EMAIL,
-      CAP_UPDATE_RECORD_BULK,
-      CAP_DELETE_RECORD_SINGLE,
-      CAP_READ_SECRET,
-      CAP_QUERY_SECRET,
+      CAP_UPDATE_RECORD,
+      CAP_SEND_MESSAGE_EXTERNAL,
+      CAP_DELETE_RECORD,
     ],
     firewallTransitRights: TRANSIT_SECURE,
     permittedRunTypes: [...ALL_RUN_TYPES],
@@ -278,22 +273,16 @@ export const USER_LADDER: ReadonlyArray<RoleSpec> = [
     maxRiskTier: 'critical',
     allowedSystems: ['sales-finance', 'warehouse', 'gmail'],
     allowedCapabilities: [
-      CAP_SEARCH_PUBLIC,
-      CAP_SUMMARIZE,
+      CAP_SEARCH_DATA,
+      CAP_SYNTHESIZE,
       CAP_READ_RECORD_SINGLE,
       CAP_QUERY_DATA,
       CAP_READ_RECORD_BULK,
-      CAP_SEARCH_DATA,
       CAP_CREATE_RECORD,
-      CAP_UPDATE_RECORD_SINGLE,
-      CAP_COMPOSE_EMAIL,
-      CAP_READ_EMAIL,
-      CAP_UPDATE_RECORD_BULK,
-      CAP_DELETE_RECORD_SINGLE,
-      CAP_READ_SECRET,
-      CAP_QUERY_SECRET,
+      CAP_UPDATE_RECORD,
+      CAP_SEND_MESSAGE_EXTERNAL,
+      CAP_DELETE_RECORD,
       CAP_DELETE_RECORD_BULK,
-      CAP_ADMIN_READ,
     ],
     firewallTransitRights: TRANSIT_SECURE,
     permittedRunTypes: [...ALL_RUN_TYPES],
@@ -309,24 +298,16 @@ export const USER_LADDER: ReadonlyArray<RoleSpec> = [
     maxRiskTier: 'critical',
     allowedSystems: ['sales-finance', 'warehouse', 'gmail'],
     allowedCapabilities: [
-      CAP_SEARCH_PUBLIC,
-      CAP_SUMMARIZE,
+      CAP_SEARCH_DATA,
+      CAP_SYNTHESIZE,
       CAP_READ_RECORD_SINGLE,
       CAP_QUERY_DATA,
       CAP_READ_RECORD_BULK,
-      CAP_SEARCH_DATA,
       CAP_CREATE_RECORD,
-      CAP_UPDATE_RECORD_SINGLE,
-      CAP_COMPOSE_EMAIL,
-      CAP_READ_EMAIL,
-      CAP_UPDATE_RECORD_BULK,
-      CAP_DELETE_RECORD_SINGLE,
-      CAP_READ_SECRET,
-      CAP_QUERY_SECRET,
+      CAP_UPDATE_RECORD,
+      CAP_SEND_MESSAGE_EXTERNAL,
+      CAP_DELETE_RECORD,
       CAP_DELETE_RECORD_BULK,
-      CAP_ADMIN_READ,
-      CAP_ADMIN_WRITE,
-      CAP_ADMIN_OVERRIDE,
     ],
     firewallTransitRights: TRANSIT_SECURE,
     permittedRunTypes: [...ALL_RUN_TYPES],

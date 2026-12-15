@@ -99,7 +99,7 @@ describe('E2E Category 11 — RBAC / OCT denial differentials', () => {
     const janitorSnap = await postNxs(
       harness,
       'janitor',
-      'read:secret',
+      'read:record:bulk',
       'sales-finance',
       'customer_payment_tokens',
       { sql: 'SELECT token_id FROM customer_payment_tokens LIMIT 1', params: [] }
@@ -112,7 +112,7 @@ describe('E2E Category 11 — RBAC / OCT denial differentials', () => {
     const vpSnap = await postNxs(
       harness,
       'vp',
-      'read:secret',
+      'read:record:bulk',
       'sales-finance',
       'customer_payment_tokens',
       { sql: 'SELECT token_id FROM customer_payment_tokens LIMIT 1', params: [] }
@@ -361,7 +361,7 @@ describe('E2E Category 11 — RBAC / OCT denial differentials', () => {
   }, 240_000);
 
   it('E2E-109-external-facing-action: vp → Gate 04 approval flow', async () => {
-    const snap = await postNxs(harness, 'vp', 'compose:email', 'gmail', 'message', {
+    const snap = await postNxs(harness, 'vp', 'send:message:external', 'gmail', 'message', {
       to: ['external@example.com'],
       subject: 'External communication',
       body: 'Body of external comms.',

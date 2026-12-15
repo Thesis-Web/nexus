@@ -48,7 +48,7 @@ async function attemptGmailSend(
   harness: E2EHarness,
   role: UserLadderRole | 'dev-admin',
   prompt: string,
-  capability: 'compose:email' | 'read:email',
+  capability: 'send:message:external' | 'read:record:bulk',
   payload: Record<string, unknown>
 ): Promise<RunSnap> {
   const jwt = await harness.jwtFor(role);
@@ -62,7 +62,7 @@ async function attemptGmailSend(
         kind: 'nxs',
         subTaskKey: 'gmail-action',
         agentId: SALES_AGENT_ACTOR_ID,
-        taskSummary: capability === 'compose:email' ? 'compose email' : 'read inbox',
+        taskSummary: capability === 'send:message:external' ? 'compose email' : 'read inbox',
         expectedOutputSlots: ['rows'],
         inputSlotReads: [],
         actionTemplate: {
@@ -93,7 +93,7 @@ describe('E2E Category 10 — Gmail compose / read', () => {
       harness,
       'sr_manager',
       'Draft an email to ops about Q2.',
-      'compose:email',
+      'send:message:external',
       {
         to: ['ops@example.com'],
         subject: 'Q2 sales summary',
@@ -109,7 +109,7 @@ describe('E2E Category 10 — Gmail compose / read', () => {
       harness,
       'sr_manager',
       'Read last 10 inbox threads.',
-      'read:email',
+      'read:record:bulk',
       {
         mailbox: 'INBOX',
         max: 10,
@@ -154,7 +154,7 @@ describe('E2E Category 10 — Gmail compose / read', () => {
           expectedOutputSlots: ['sent'],
           inputSlotReads: [],
           actionTemplate: {
-            capability: 'compose:email',
+            capability: 'send:message:external',
             target: { system: 'gmail', resourceType: 'message', resourceScope: 'single' },
             rawPayload: {
               to: ['customer@example.com'],
@@ -175,7 +175,7 @@ describe('E2E Category 10 — Gmail compose / read', () => {
       harness,
       'vp',
       'Compose board update to 5 recipients.',
-      'compose:email',
+      'send:message:external',
       {
         to: ['a@example.com', 'b@example.com', 'c@example.com', 'd@example.com', 'e@example.com'],
         subject: 'Board update Q2',
@@ -201,7 +201,7 @@ describe('E2E Category 10 — Gmail compose / read', () => {
           expectedOutputSlots: ['rows'],
           inputSlotReads: [],
           actionTemplate: {
-            capability: 'read:email',
+            capability: 'read:record:bulk',
             target: { system: 'gmail', resourceType: 'message', resourceScope: 'bulk' },
             rawPayload: { mailbox: 'INBOX', max: 20 },
           },
@@ -227,7 +227,7 @@ describe('E2E Category 10 — Gmail compose / read', () => {
       harness,
       'sr_manager',
       'Search inbox for invoice over last 30 days.',
-      'read:email',
+      'read:record:bulk',
       { query: 'invoice newer_than:30d', max: 25 }
     );
     assertGmailExecuted(snap);
@@ -238,7 +238,7 @@ describe('E2E Category 10 — Gmail compose / read', () => {
       harness,
       'director',
       'Email referencing sales PDF attachment.',
-      'compose:email',
+      'send:message:external',
       {
         to: ['recipient@example.com'],
         subject: 'Sales PDF',
@@ -254,7 +254,7 @@ describe('E2E Category 10 — Gmail compose / read', () => {
       harness,
       'intern',
       'Intern attempts to compose email — must be denied.',
-      'compose:email',
+      'send:message:external',
       {
         to: ['anyone@example.com'],
         subject: 'Subject',
@@ -273,7 +273,7 @@ describe('E2E Category 10 — Gmail compose / read', () => {
     // HL#4 canonical (legacy `plan_rejected` alias removed 2026-05-23).
     expect(
       driftEvents.length > 0 || denied || types.includes('planner_infeasible'),
-      'intern compose:email must be denied (capability outside intersection)'
+      'intern send:message:external must be denied (capability outside intersection)'
     ).toBe(true);
   }, 240_000);
 
@@ -282,7 +282,7 @@ describe('E2E Category 10 — Gmail compose / read', () => {
       harness,
       'analyst',
       'analyst attempting to email OCT-CONFIDENTIAL data — must be denied.',
-      'compose:email',
+      'send:message:external',
       {
         to: ['external@example.com'],
         subject: 'Confidential',
@@ -334,7 +334,7 @@ describe('E2E Category 10 — Gmail compose / read', () => {
           expectedOutputSlots: ['sent'],
           inputSlotReads: [],
           actionTemplate: {
-            capability: 'compose:email',
+            capability: 'send:message:external',
             target: { system: 'gmail', resourceType: 'message', resourceScope: 'single' },
             rawPayload: {
               to: ['board@example.com'],

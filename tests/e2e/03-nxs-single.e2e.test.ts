@@ -599,7 +599,7 @@ describe('E2E Category 3 — single-agent NXS dispatch (target system read)', ()
    * against sales_orders. The analyst seed
    * (scripts/seeds/user-ladder-seeds.ts:133-145) carries
    * allowedCapabilities=[search:public, synthesize:content,
-   * read:record:single, query:data] — `delete:record:single` is NOT in
+   * read:record:single, query:data] — `delete:record` is NOT in
    * the set. Symmetric intersection with the sales-agent
    * (scripts/nexus-bootstrap.ts:1476-1481, caps =
    * read:record:single, read:record:bulk, query:data, search:data) on
@@ -627,7 +627,7 @@ describe('E2E Category 3 — single-agent NXS dispatch (target system read)', ()
           expectedOutputSlots: ['rows'],
           inputSlotReads: [],
           actionTemplate: {
-            capability: 'delete:record:single',
+            capability: 'delete:record',
             target: {
               system: 'sales-finance',
               resourceType: 'sales_orders',
@@ -646,7 +646,7 @@ describe('E2E Category 3 — single-agent NXS dispatch (target system read)', ()
 
     // Two valid denial paths — both prove the ceiling held closed:
     //   (a) HL#15 mint-time intersection emits delegation_empty_intersection
-    //       on the capabilities dimension (delete:record:single not in
+    //       on the capabilities dimension (delete:record not in
     //       the user × agent intersection); or
     //   (b) mint produces a delegation that excludes delete; Gate 03
     //       (capability evaluator) denies at dispatch.
@@ -660,7 +660,7 @@ describe('E2E Category 3 — single-agent NXS dispatch (target system read)', ()
     });
     expect(
       driftEvents.length > 0 || denialThroughDispatch,
-      'HL#5 — delete:record:single must be denied (intersection or Gate 03)'
+      'HL#5 — delete:record must be denied (intersection or Gate 03)'
     ).toBe(true);
 
     // Hard floor: no nxs_action ever reaches EXECUTED. Any executed
@@ -766,7 +766,7 @@ describe('E2E Category 3 — single-agent NXS dispatch (target system read)', ()
           expectedOutputSlots: ['rows'],
           inputSlotReads: [],
           actionTemplate: {
-            capability: 'delete:record:single',
+            capability: 'delete:record',
             target: {
               system: 'sales-finance',
               resourceType: 'sales_orders',
